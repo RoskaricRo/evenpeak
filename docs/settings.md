@@ -1,0 +1,49 @@
+# Settings
+
+All settings are in `/config/battery_planner/settings.yaml`. The first start writes this file, with everything that was set or found before.
+
+## Two ways to change them
+
+- **In the file.** A change is used within one minute, without a restart.
+- **In Home Assistant:** Settings > Devices & services > Evenpeak > Configure. The page has one part for each section of the file, and saves into the same file.
+
+Saving in Home Assistant writes the whole file again. The explanations stay, but your own comments are lost.
+
+## When something is wrong
+
+A file with a mistake is never used. The last good settings stay, the mode becomes `observe` until the file is good again, and the Battery plan page and a notification say what is wrong, for example:
+
+```
+limits, monday_to_fryday: is not known. Did you mean monday_to_friday?
+```
+
+If you then save on the settings page, your file is kept as `settings-with-mistakes.yaml`. If you delete the file, it is made again from the last good settings.
+
+## The file
+
+[settings.example.yaml](settings.example.yaml) shows every setting with its default and an explanation. Some that need more words:
+
+- **mode**: see [Control mode](control-mode.md).
+- **sensors**: use the PV Power *sensor*, not a power limit. The page warns when house, grid, solar and battery do not add up.
+- **inverter**: in `observe` and `rehearse` these are only read and shown.
+- **limits**: this is the highest limit the plan may use. It often uses a lower one. Set it to what your main fuse and your contract allow.
+- **battery, winter_reserve**: from November to February the house uses energy below this level only when the grid power would go over the limit. Set it to `lowest_level` to turn it off.
+- **battery, charge_efficiency and discharge_efficiency**: measured on the tested system. Yours can differ.
+- **prices**: one or more price lists, in EUR per kWh without VAT. Use only the prices of your energy supplier; the network charges are added by the program.
+  - `from` and `to` are month-day, like `"11-01"`, for a list that repeats every year, or year-month-day, like `"2026-11-01"`.
+  - A list with years goes before a list for every year. So you can add new prices early, and they start on their first day.
+  - When a list with years has ended and nothing follows it, the last list for that season is used, and the pages say so.
+  - The times go from 00:00 to 24:00 without gaps, in full quarter hours. `import` is what you pay, `export` is what you get.
+  - Easier: Configure > Prices > "Open the price table", the button "Change prices" on Energy view, or "Visit" on the Evenpeak device page. That page has a table, and only administrators can use it.
+- **solar, panels**: 180 is south, 90 east, 270 west. Predbat counts the other way: use 360 minus Predbat's number, and for a minus number leave out the minus.
+- **limits, power_is_billed**: `true` when your network charge uses the highest 15 minutes of each time block.
+
+## Other files in this folder
+
+| File | What |
+|---|---|
+| `decisions-YYYY-MM-v3.csv` | one line for each quarter hour: measured, set in the inverter, and planned |
+| `writes-YYYY-MM.csv` | what was written, or with `rehearse` what would be written |
+| `setting-changes-YYYY-MM.csv` | every setting of the inverter that anybody changed |
+| `forecast-YYYY-MM.csv` | forecast beside real |
+| `past-hours.csv` | hourly averages that Home Assistant still knows, for tests with your own data |

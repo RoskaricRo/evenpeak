@@ -1,0 +1,15 @@
+{
+  "domain": "battery_planner",
+  "name": "Evenpeak",
+  "after_dependencies": ["recorder"],
+  "codeowners": [],
+  "config_flow": true,
+  "dependencies": ["http", "frontend", "panel_custom"],
+  "documentation": "https://github.com/RoskaricRo/evenpeak",
+  "integration_type": "service",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/RoskaricRo/evenpeak/issues",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "0.10.1"
+}

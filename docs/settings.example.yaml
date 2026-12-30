@@ -1,0 +1,93 @@
+# Settings of Evenpeak.
+# Change them here, or in Home Assistant: Settings > Devices & services > Evenpeak > Configure.
+# Both change this same file. A change here is used within a minute. When something is wrong, the last good
+# settings stay in use, and the Battery plan page says what is wrong.
+# Saving in Home Assistant writes the file again, so your own comments are lost then.
+
+# What Evenpeak may do.
+mode: observe  # observe: only read, plan and compare. rehearse: also log what would be written. control: write to the inverter
+other_controller_is_off: false  # control works only with true here. Set it after you stopped Deye Copilot, or any other program that changes the inverter
+
+# What is read from the inverter. All five are needed. Positive battery power means discharging, positive grid power means buying.
+sensors:
+  battery_level: ""  # %
+  battery_power: ""  # W
+  grid_power: ""  # W
+  house_power: ""  # W
+  solar_power: ""  # W
+
+# Settings of the inverter. They are shown on the page. Only mode: control changes the first four.
+inverter:
+  grid_limit: ""  # Grid Peak shaving, the number in W
+  program_1_level: ""  # Program 1 SOC. Programs 2 to 6 are found from this name
+  program_1_charging: ""  # Program 1 Charging. Programs 2 to 6 are found from this name
+  grid_charge_current: ""  # Battery Grid Charging Current, in A
+  peak_shaving_switch: ""  # Grid Peak shaving, the switch. control works only while it is on
+  time_of_use: ""  # Time of Use. control works only while it is on for the whole week
+  grid_charging_switch: ""  # Battery Grid Charging, the switch. control works only while it is on
+  max_charge_current: ""  # Battery Max Charging Current. Only read, to see that charging is possible
+
+# Power from the grid, in watts.
+limits:
+  monday_to_friday: 6000  # the plan never asks for more than this
+  saturday_and_sunday: 6000
+  highest_export: 6200
+  connection_kw: 17  # power of your house connection; it sets the lowest billed power
+  power_is_billed: true  # true when the highest 15 minutes of each block are billed
+
+battery:
+  capacity_kwh: 20.45
+  voltage: 530  # used to turn amperes into watts
+  highest_current: 20  # A, solar and grid together
+  highest_grid_charge_current: 10  # A, the plan and control never use more
+  lowest_level: 21  # %
+  winter_reserve: 30  # %, November to February: below this only to stay under the grid limit
+  charge_efficiency: 0.948  # measured from a log of the tested system
+  discharge_efficiency: 0.936
+  wear_cents_per_kwh: 1  # avoids using the battery for almost no gain
+  extra_house_use: 15  # %, plan for a little more than expected
+
+# Price lists of your energy supplier, in EUR per kWh without VAT. import: what you pay. export: what you get.
+# from and to: month-day for every year, or year-month-day. A list with years goes before a list for every year.
+# Network prices are built in and are added by the program. The page Prices in Home Assistant changes the same lists.
+prices:
+  - name: "Winter"
+    from: "11-01"
+    to: "02-28"
+    vat_percent: 22
+    times:
+      - {from: "00:00", to: "09:00", import: 0.1299, export: 0.0749}
+      - {from: "09:00", to: "16:00", import: 0.1149, export: 0.0699}
+      - {from: "16:00", to: "18:00", import: 0.1299, export: 0.0749}
+      - {from: "18:00", to: "21:00", import: 0.1929, export: 0.1499}
+      - {from: "21:00", to: "24:00", import: 0.1299, export: 0.0749}
+  - name: "Summer"
+    from: "03-01"
+    to: "10-31"
+    vat_percent: 22
+    times:
+      - {from: "00:00", to: "09:00", import: 0.1299, export: 0.0749}
+      - {from: "09:00", to: "16:00", import: 0.0409, export: 0.0019}
+      - {from: "16:00", to: "18:00", import: 0.1299, export: 0.0749}
+      - {from: "18:00", to: "21:00", import: 0.1929, export: 0.1499}
+      - {from: "21:00", to: "24:00", import: 0.1299, export: 0.0749}
+
+# One line for each roof side. Direction is a compass direction: 90 east, 180 south, 270 west.
+solar:
+  panels:  # with panels, your approximate location (about 1 km) is sent to open-meteo.com
+    # - {kwp: 5, tilt: 30, direction: 180}
+
+# Needs internet. Without it the plan still works.
+weather:
+  entity: "auto"  # for the picture on Energy view. auto: find one, "": no weather
+  warnings: true  # fill the battery before severe weather (MeteoAlarm, Slovenia)
+  warning_area: ""  # for example "Central"; empty for the whole country
+  warning_types: "Wind, Thunderstorm, Snow, Ice"
+
+# For the page with the traffic light.
+washing:
+  washing_machine: ""  # power sensor of its plug; only read
+  dryer: ""  # power sensor of its plug; only read
+  hours: 2  # until a run was measured: length of one run
+  highest_power: 2000  # W, while it heats
+  energy_kwh: 2

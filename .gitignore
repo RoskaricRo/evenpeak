@@ -1,0 +1,16 @@
+__pycache__/
+.pytest_cache/
+.venv/
+
+# Private data. Never put these into the repository
+*.csv
+*.zip
+*.log
+*.html
+/log-*/
+/private/
+settings.yaml
+settings-with-mistakes.yaml
+secrets.yaml
+.storage/
+*.db

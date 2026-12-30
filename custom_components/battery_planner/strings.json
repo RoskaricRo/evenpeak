@@ -1,0 +1,146 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Choose your inverter's sensors",
+        "description": "Evenpeak starts in the mode observe: it only reads. The last four are settings of the inverter. They are optional now and needed only if Evenpeak should control the inverter later.",
+        "data": {
+          "soc": "Battery level (%)",
+          "battery_power": "Battery power (positive: discharging)",
+          "grid_power": "Grid power (positive: buying)",
+          "load_power": "House use (Load Power)",
+          "pv_power": "Solar power (PV Power)",
+          "copilot_limit": "Grid Peak shaving (the number, W)",
+          "copilot_soc": "Program 1 SOC",
+          "copilot_charge": "Program 1 Charging",
+          "copilot_current": "Battery Grid Charging Current"
+        }
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Settings",
+        "description": "The same settings are in the file battery_planner/settings.yaml in your configuration folder. You can change them here or there. Saving here writes the file again, so your own comments in it are lost.",
+        "menu_options": {
+          "mode": "Working mode",
+          "sensors": "Sensors",
+          "inverter": "Inverter settings",
+          "limits": "Grid limits",
+          "battery": "Battery",
+          "prices": "Prices",
+          "solar": "Solar panels",
+          "weather": "Weather and warnings",
+          "washing": "Washing and drying"
+        }
+      },
+      "mode": {
+        "title": "Working mode",
+        "description": "Observe only reads, plans and compares. Rehearse also logs what would be written to the inverter, but writes nothing. Control writes to the inverter. Only one program may control an inverter, so control needs the second box too.",
+        "data": {
+          "mode": "Working mode",
+          "other_off": "I have stopped Deye Copilot, and no other program changes the inverter"
+        }
+      },
+      "sensors": {
+        "title": "Sensors",
+        "description": "What is read from the inverter. All five are needed.",
+        "data": {
+          "soc": "Battery level (%)",
+          "battery_power": "Battery power (positive: discharging)",
+          "grid_power": "Grid power (positive: buying)",
+          "load_power": "House use (Load Power)",
+          "pv_power": "Solar power (PV Power)"
+        }
+      },
+      "inverter": {
+        "title": "Inverter settings",
+        "description": "Observe and rehearse only read them. Control changes the first four. The last four are only read. Programs 2 to 6 are found from the name of program 1.",
+        "data": {
+          "copilot_limit": "Grid Peak shaving (the number, W)",
+          "copilot_soc": "Program 1 SOC",
+          "copilot_charge": "Program 1 Charging",
+          "copilot_current": "Battery Grid Charging Current",
+          "peak_switch": "Grid Peak shaving (the switch)",
+          "time_of_use": "Time of Use",
+          "grid_switch": "Battery Grid Charging (the switch)",
+          "max_charge": "Battery Max Charging Current"
+        }
+      },
+      "limits": {
+        "title": "Grid limits",
+        "description": "The plan never asks for more than these limits.",
+        "data": {
+          "limit_weekday_w": "Grid limit Monday to Friday (W)",
+          "limit_weekend_w": "Grid limit Saturday and Sunday (W)",
+          "max_export_w": "Highest power sent to the grid (W)",
+          "connection_kw": "Power of your house connection (kW), in Slovenia \"priključna moč\"",
+          "power_charge": "Network power is billed on the highest 15 minutes of each block and month"
+        }
+      },
+      "battery": {
+        "title": "Battery",
+        "data": {
+          "capacity_kwh": "Battery size (kWh)",
+          "battery_voltage": "Battery voltage (V)",
+          "max_battery_current": "Highest charging current, solar and grid together (A)",
+          "max_grid_charge_current": "Highest charging current from the grid (A)",
+          "min_soc": "Lowest battery level (%)",
+          "winter_reserve_soc": "Reserve for peaks, November to February (%)",
+          "charge_efficiency": "Charging efficiency (0.5 to 1)",
+          "discharge_efficiency": "Discharging efficiency (0.5 to 1)",
+          "wear_cents_per_kwh": "Battery wear (cents per kWh)",
+          "load_safety_percent": "Extra house use to plan for (%)"
+        }
+      },
+      "prices": {
+        "title": "Prices",
+        "description": "## [➜ Open the price table](/battery-prices)\n\nThere you can add and change price lists, dates, times, and import and export prices. You don't need the button below."
+      },
+      "solar": {
+        "title": "Solar panels",
+        "description": "kWp, tilt and compass direction for each roof side, for example 5.4,30,180; 3.2,30,90 (180 = south, 90 = east, 270 = west). Predbat counts the direction the other way: 360 minus Predbat's number (for a minus number, leave out the minus). With panels, your approximate location (about 1 km) is sent to open-meteo.com for the solar forecast. Without them, the plan uses your own past production.",
+        "data": {
+          "panels": "Solar panels"
+        }
+      },
+      "weather": {
+        "title": "Weather and warnings",
+        "description": "Needs internet. Without it the plan still works.",
+        "data": {
+          "weather_entity": "Weather for the picture on Energy view: auto, a weather entity, or empty for none",
+          "use_alerts": "Read weather warnings from MeteoAlarm",
+          "alert_area": "Only warnings for this area, such as Central (empty: the whole country)",
+          "alert_events": "Only these severe or extreme warnings, with commas between them ('all' = every type)"
+        }
+      },
+      "washing": {
+        "title": "Washing and drying",
+        "description": "For the page with the traffic light.",
+        "data": {
+          "washer_power": "Washing machine: Power sensor of its plug (W). Only read, never switched",
+          "dryer_power": "Dryer: Power sensor of its plug (W). Only read, never switched",
+          "laundry_hours": "Washing machine or dryer, until measured: length of one run (hours)",
+          "laundry_power_w": "Washing machine or dryer, until measured: highest power of one machine (W)",
+          "laundry_kwh": "Washing machine or dryer, until measured: energy of one run (kWh)"
+        }
+      }
+    },
+    "error": {
+      "panels": "Use kWp,tilt,direction for each roof side, separated by ;",
+      "value": "This value is not possible",
+      "control": "Control is not possible yet. Tick the second box, and fill in all eight fields of Inverter settings with the settings themselves, not with sensors.",
+      "together": "These settings do not fit together: the five sensors are needed, and the winter reserve must not be lower than the lowest level."
+    }
+  },
+  "selector": {
+    "mode": {
+      "options": {
+        "observe": "Observe: only read, plan and compare",
+        "rehearse": "Rehearse: also log what would be written, but write nothing",
+        "control": "Control: write to the inverter"
+      }
+    }
+  }
+}

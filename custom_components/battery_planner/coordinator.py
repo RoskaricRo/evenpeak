@@ -1,0 +1,726 @@
+"""Reads once a minute, plans every 15 minutes, keeps the simulated battery and the comparison."""
+from __future__ import annotations
+
+import asyncio
+import csv
+import logging
+import math
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from homeassistant.components import persistent_notification
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.storage import Store
+from homeassistant.helpers.sun import get_astral_event_date
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+from homeassistant.util import dt as dt_util
+
+from .const import (
+    CONDITIONS, CONF_ALERTS, CONF_AREA, CONF_EVENTS, CONF_LOAD, CONF_PANELS, CONF_PV, CONF_WEATHER, COPILOT, DOMAIN,
+    MACHINES, MEASUREMENTS, find_weather,
+)
+from .core import laundry, network, online
+from .core.battery import Command, step
+from .core.changes import Changes
+from .core.compare import Peaks, Totals, fair_cost
+from .core.forecast import Forecast, may_be_reduced
+from .core.history import History, slot_of
+from .core.machines import Machine, guess
+from .core.planner import SLOT, Slot, make_plan, slot_start
+from .core.prices import missing
+from .core.settings import Settings
+from .core.show import Quarters, heat
+from .core.control import Watch
+from .core.tariff import export_price, grid_limit, price
+from .settings_file import path_of, read
+from .writer import Writer
+
+_LOGGER = logging.getLogger(__name__)
+READ_EVERY = timedelta(minutes=1)
+FROZEN = timedelta(minutes=20)  # when no sensor reported for this long, the values are old
+LONGEST_GAP = 300  # seconds; longer gaps are left out for both sides
+KEEP_DAYS = 60
+PLAN_SLOTS = 144  # 36 hours
+SETTING_KINDS = ("number", "select", "switch", "time")
+
+
+class PlannerCoordinator(DataUpdateCoordinator[None]):
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry, config: dict, mistake: str = "", text: str | None = None, version: str = "") -> None:
+        super().__init__(hass, _LOGGER, name=DOMAIN, config_entry=entry)
+        self.version = version
+        self.config = config  # the settings file, already checked
+        self.mistake, self._text = mistake, text  # what is wrong with the file, and the text that was read
+        self.settings = Settings.from_dict(self.config)
+        self.store: Store = Store(hass, 1, DOMAIN)
+        self.folder = Path(hass.config.path(DOMAIN))
+        self.writer = Writer(hass, config, self.settings, self._append)
+        self.history = History()
+        self.plan: list = []
+        self.command: Command | None = None
+        self.sim_soc: float | None = None
+        self.now: dict = {}
+        self.last: datetime | None = None
+        self.days: dict[str, dict[str, Totals]] = {}
+        self.peaks = {"real": Peaks(), "sim": Peaks()}  # for the network power charge
+        self.peaks_since: str | None = None
+        self.track: list[list] = []  # [time, real %, simulated %, real grid, simulated grid, load, solar]
+        self.changes = Changes()  # what Copilot, or a person, changed in the inverter
+        self.forecast = Forecast()  # each day's forecast, and what is learned from it
+        self.quarters = Quarters()  # for the energy page
+        self.storm = False
+        self.alerts: list[dict] = []
+        self.solar: dict[str, float] = {}
+        self.fetched: dict[str, str] = {}
+        self.problem = "Waiting for the first readings"
+        self.machines = {name: Machine(self.config[key]) for name, key in MACHINES.items() if self.config[key]}
+        self._laundry: tuple | None = None  # the quarter hour, and its advice
+        self.trend = 1.0  # house use of the last two days against the days before
+        self._quarter = [0.0, 0.0, 0.0]  # seconds, and watt-seconds real and simulated, since the last decision
+        self._planned: datetime | None = None
+        self._planning = asyncio.Lock()
+        self._stop: list = []
+
+    # Start and stop -----------------------------------------------------------------
+
+    async def async_start(self) -> None:
+        saved = await self.store.async_load() or {}
+        if saved and saved.get("version") != self.version:  # a browser that is still open keeps the old texts until then
+            persistent_notification.async_create(
+                self.hass, "Please reload this page once (Ctrl+F5 on a computer; on a phone close and open the app), so that your "
+                "browser shows the new texts.\n\n[Prices](/battery-prices) · [Battery plan](/battery-planner) · [Energy view](/battery-energy)",
+                f"Evenpeak was updated to {self.version}", DOMAIN + "_updated",
+            )
+        self.history = History.from_dict(saved.get("history"))
+        self.sim_soc = saved.get("sim_soc")
+        self.storm = saved.get("storm", False)
+        self.alerts = saved.get("alerts", [])
+        self.solar = saved.get("solar", {})
+        self.fetched = saved.get("fetched", {})
+        self.track = saved.get("track", [])
+        self.days = {d: {k: Totals(**v) for k, v in both.items()} for d, both in saved.get("days", {}).items()}
+        self.peaks = {k: Peaks(**v) for k, v in saved.get("peaks", {}).items()} or self.peaks
+        self.peaks_since = saved.get("peaks_since")
+        self.changes = Changes(**saved.get("changes", {}))
+        self.forecast = Forecast(**saved.get("forecast", {}))
+        if self.config["mode"] == "control":  # otherwise an old pause means nothing any more
+            self.writer.watch = Watch(**saved.get("control", {}))
+        self.quarters = Quarters(**saved.get("quarters", {}))
+        self.quarters.seed(self.track, self.history.days, (dt_util.now().date() - timedelta(days=1)).isoformat())
+        for name, machine in self.machines.items():
+            kept = saved.get("machines", {}).get(name, {})
+            if kept.get("sensor") == machine.sensor:
+                machine.runs = kept["runs"]
+        if self.forecast.panels != self._panels():
+            self.solar = {}  # made for other panels
+        self.forecast.set_panels(self._panels())
+        if not self.history.days:
+            await self._learn_from_recorder()
+        await self._learn_runs()
+        await self._minute(dt_util.utcnow())
+        # In the background, so that a missing internet connection never delays the start
+        self.config_entry.async_create_background_task(self.hass, self._fetch(), "battery_planner_fetch")
+        self._stop.append(async_track_time_interval(self.hass, self._minute, READ_EVERY))
+        self.config_entry.async_on_unload(
+            self.hass.bus.async_listen(EVENT_HOMEASSISTANT_FINAL_WRITE, self._save)  # nothing is lost at a restart
+        )
+        self._stop.append(async_track_time_interval(self.hass, self._fetch, timedelta(minutes=30)))
+        self._stop.append(async_track_time_interval(self.hass, self._learn_runs, timedelta(minutes=30)))
+        self.config_entry.async_create_background_task(self.hass, self._write_past(), "battery_planner_past")
+        self._stop.append(async_track_time_interval(self.hass, self._write_past, timedelta(hours=24)))
+
+    async def async_stop(self) -> None:
+        for stop in self._stop:
+            stop()
+        async with self.writer._busy:  # a write that has begun is finished first
+            pass
+        await self.store.async_save(self._to_save())
+
+    async def _save(self, _event) -> None:
+        await self.store.async_save(self._to_save())
+
+    def _to_save(self) -> dict:
+        return {
+            "version": self.version, "history": self.history.as_dict(), "sim_soc": self.sim_soc, "storm": self.storm, "alerts": self.alerts,
+            "solar": self.solar, "fetched": self.fetched, "track": self.track,
+            "days": {d: {k: t.as_dict() for k, t in both.items()} for d, both in self.days.items()},
+            "peaks": {k: p.as_dict() for k, p in self.peaks.items()}, "peaks_since": self.peaks_since,
+            "changes": self.changes.as_dict(), "forecast": self.forecast.as_dict(),
+            "quarters": self.quarters.as_dict(),
+            "control": self.writer.watch.as_dict(),
+            "machines": {n: {"sensor": m.sensor, "runs": m.runs} for n, m in self.machines.items()},
+        }
+
+    async def _hourly(self, *keys: str) -> dict[str, dict[float, float]]:
+        """Hourly averages of the last 28 days that Home Assistant already has: key -> {start: average}."""
+        from homeassistant.components.recorder import get_instance
+        from homeassistant.components.recorder.statistics import statistics_during_period
+
+        end = dt_util.utcnow()
+        found = await get_instance(self.hass).async_add_executor_job(
+            statistics_during_period, self.hass, end - timedelta(days=28), end, {self.config[k] for k in keys},
+            "hour", {"power": "W"}, {"mean"},
+        )
+        return {
+            k: {r["start"]: r["mean"] for r in found.get(self.config[k], []) if r.get("mean") is not None} for k in keys
+        }
+
+    async def _learn_from_recorder(self) -> None:
+        """Start with the hourly averages Home Assistant already has, so the first plan is not a blind one."""
+        try:
+            found = await self._hourly(CONF_LOAD, CONF_PV)
+            for start, load in found[CONF_LOAD].items():
+                local = dt_util.as_local(dt_util.utc_from_timestamp(start))
+                for quarter in range(4):
+                    self.history.add(local + quarter * SLOT, load, found[CONF_PV].get(start, 0.0))
+            _LOGGER.info("Learned house use from %s earlier days", len(self.history.days))
+        except Exception as err:  # noqa: BLE001 - history is a bonus, never a reason not to start
+            _LOGGER.info("No earlier history available: %s", err)
+
+    def _station(self) -> list[str]:
+        """Sun and temperature sensors of the weather station that the picture uses. ARSO has them."""
+        registry = er.async_get(self.hass)
+        weather = registry.async_get(self._weather_entity() or "")
+        if weather is None or not weather.device_id:
+            return []
+        return sorted(
+            e.entity_id for e in er.async_entries_for_device(registry, weather.device_id)
+            if e.domain == "sensor" and (e.device_class or e.original_device_class) in ("irradiance", "temperature")
+        )
+
+    async def _write_past(self, _now=None) -> None:
+        """One file with everything measured per hour that Home Assistant still knows, for tests with real data.
+
+        The plan does not use it. It is written again each day, so it is always complete.
+        """
+        try:
+            from homeassistant.components.recorder import get_instance
+            from homeassistant.components.recorder.statistics import statistics_during_period
+
+            ids = [*(self.config[k] for k in MEASUREMENTS), *(m.sensor for m in self.machines.values()), *self._station()]
+            end = dt_util.utcnow()
+            found = await get_instance(self.hass).async_add_executor_job(
+                statistics_during_period, self.hass, end - timedelta(days=400), end, set(ids),
+                "hour", {"power": "W", "temperature": "°C"}, {"mean"},
+            )
+            hours: dict[float, dict] = {}
+            for entity in ids:
+                for row in found.get(entity, []):
+                    if row.get("mean") is not None:
+                        hours.setdefault(row["start"], {})[entity] = round(row["mean"], 1)
+            if hours:
+                await self.hass.async_add_executor_job(self._write_hours, ids, hours)
+        except Exception as err:  # noqa: BLE001 - only for tests, never a reason to stop
+            _LOGGER.info("The file with past hours was not written: %s", err)
+
+    def _write_hours(self, ids: list[str], hours: dict[float, dict]) -> None:
+        self.folder.mkdir(exist_ok=True)
+        draft = self.folder / "past-hours.tmp"
+        with draft.open("w", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            writer.writerow(["start_utc", *ids])
+            for start, row in sorted(hours.items()):
+                writer.writerow([dt_util.utc_from_timestamp(start).strftime("%Y-%m-%d %H:%M"), *(row.get(i, "") for i in ids)])
+        draft.replace(self.folder / "past-hours.csv")
+
+    async def _learn_runs(self, _now=None) -> None:
+        """Finished runs of the washing machine and the dryer, from the 5-minute averages Home Assistant keeps for some days."""
+        if not self.machines:
+            return
+        try:
+            from homeassistant.components.recorder import get_instance
+            from homeassistant.components.recorder.statistics import statistics_during_period
+
+            now = dt_util.utcnow()
+            found = await get_instance(self.hass).async_add_executor_job(
+                statistics_during_period, self.hass, now - timedelta(days=10), now, {m.sensor for m in self.machines.values()},
+                "5minute", {"power": "W"}, {"mean"},
+            )
+            for m in self.machines.values():
+                rows = [(dt_util.utc_from_timestamp(r["start"]), r["mean"]) for r in found.get(m.sensor, []) if r.get("mean") is not None]
+                m.learn(rows, now)
+        except Exception as err:  # noqa: BLE001 - without this the guesses from Configure are used
+            _LOGGER.info("Runs of the washing machine and dryer not available: %s", err)
+
+    # Online extras --------------------------------------------------------------------
+
+    async def _fetch(self, _now=None) -> None:
+        session = async_get_clientsession(self.hass)
+        if self.config.get(CONF_ALERTS, True):
+            try:
+                async with session.get(online.ALERT_URL, timeout=20) as answer:
+                    answer.raise_for_status()
+                    self.alerts = online.parse_alerts(
+                        await answer.text(), self.config.get(CONF_AREA, ""), self.config.get(CONF_EVENTS, online.EVENTS)
+                    )
+                self.fetched["alerts"] = dt_util.utcnow().isoformat()
+            except Exception as err:  # noqa: BLE001 - offline is normal; the last warnings stay in use
+                _LOGGER.info("Weather warnings not available: %s", err)
+        else:
+            self.alerts = []
+        panels = online.parse_panels(self.config.get(CONF_PANELS, ""))
+        if not panels:
+            self.solar = {}
+            return
+        try:
+            total = await self._download_solar(session, panels)
+            first = not self.solar
+            self.solar = total
+            self.fetched["solar"] = dt_util.utcnow().isoformat()
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.info("Solar forecast not available: %s", err)
+            return
+        if not self.forecast.filled:
+            try:
+                await self._fill_past_days(session, panels)
+                self.forecast.filled = True
+            except Exception as err:  # noqa: BLE001 - then it learns from the coming days only
+                _LOGGER.info("Forecasts of past days not available: %s", err)
+        if first:
+            await self.async_replan()  # the plan made at the start did not know this forecast yet
+            self.async_set_updated_data(None)
+
+    def _panels(self) -> str:
+        return (self.config.get(CONF_PANELS) or "").strip()
+
+    async def _download_solar(self, session, panels: list, past_days: int = 0) -> dict[str, float]:
+        """Watts for each UTC hour, all roof sides together."""
+        total: dict[str, float] = {}
+        for kwp, tilt, direction in panels:
+            params = online.solar_params(self.hass.config.latitude, self.hass.config.longitude, tilt, direction, past_days)
+            async with session.get(online.SOLAR_URL, params=params, timeout=20) as answer:
+                answer.raise_for_status()
+                for hour, watts in online.parse_solar(await answer.json(), kwp).items():
+                    total[hour] = total.get(hour, 0.0) + watts
+        return total
+
+    async def _fill_past_days(self, session, panels: list) -> None:
+        """Once: the service's forecasts for past days beside our own history, so that learning can start at once."""
+        found = await self._hourly("soc", "grid_power", "battery_power")
+        if not found["soc"]:
+            return
+        today = dt_util.now().date()
+        for hour, watts in (await self._download_solar(session, panels, 28)).items():
+            utc = datetime.fromisoformat(hour)
+            state = [v.get(utc.timestamp()) for v in found.values()]
+            if dt_util.as_local(utc).date() >= today or None in state:  # without these, reduced solar can't be seen
+                continue
+            for quarter in range(4):
+                when = dt_util.as_local(utc + quarter * SLOT)
+                known = self.forecast.days.get(when.date().isoformat(), {}).get(slot_of(when), [None] * 3)
+                self.forecast.remember(when, watts, known[1], known[2])
+                if may_be_reduced(*state):
+                    self.forecast.mark_reduced(when)
+
+    # Every minute ---------------------------------------------------------------------
+
+    def _number(self, key: str) -> float | None:
+        return self._watts(self.config.get(key))
+
+    def _watts(self, entity: str | None) -> float | None:
+        """The number a sensor shows now; kW become W."""
+        state = self.hass.states.get(entity) if entity else None
+        try:
+            value = float(state.state)
+        except (AttributeError, TypeError, ValueError):
+            return None
+        if not math.isfinite(value):
+            return None
+        return value * 1000 if state.attributes.get("unit_of_measurement") == "kW" else value
+
+    def _copilot(self) -> dict:
+        out = {}
+        for key in COPILOT:
+            state = self.hass.states.get(self.config[key]) if self.config.get(key) else None
+            out[key] = state.state if state and state.state not in ("unknown", "unavailable") else None
+        return out
+
+    def _inverter_settings(self) -> dict[str, tuple[str, str, str]]:
+        """Every setting Home Assistant reads from the inverter: id -> (name, value, unit). Nothing has to be chosen."""
+        registry = er.async_get(self.hass)
+        chosen = [registry.async_get(self.config[k]) for k in (*MEASUREMENTS, *COPILOT) if self.config.get(k)]
+        out = {}
+        for device in {e.device_id for e in chosen if e and e.device_id}:
+            for entry in er.async_entries_for_device(registry, device):
+                state = self.hass.states.get(entry.entity_id) if entry.domain in SETTING_KINDS else None
+                if state is None or state.state in ("unknown", "unavailable"):
+                    continue
+                name = entry.name or entry.original_name or state.name
+                out[entry.entity_id] = (name, state.state, state.attributes.get("unit_of_measurement") or "")
+        return out
+
+    async def _check_settings(self, now: datetime) -> None:
+        n = self.now
+        situation = {
+            "soc": n["soc"], "load_w": round(n["load"]), "solar_w": round(n["pv"]), "grid_w": round(n["grid"]),
+            "battery_w": round(n["battery"]), "price_cents": round(price(now, self.settings), 2), "block": network.block(now),
+        }
+        new = self.changes.check(now, self._inverter_settings(), situation)
+        if new:
+            await self.hass.async_add_executor_job(self._append, f"setting-changes-{now:%Y-%m}.csv", new)
+
+    async def _changed_file(self) -> bool:
+        """Somebody edited the settings file: start again with it."""
+        text = await self.hass.async_add_executor_job(read, path_of(self.hass))
+        if text == self._text:
+            return False
+        self._text = text
+        self.hass.config_entries.async_schedule_reload(self.config_entry.entry_id)
+        return True
+
+    async def _minute(self, _now: datetime) -> None:
+        now = dt_util.now()
+        if await self._changed_file():
+            return
+        self.writer.check(now)
+        for m in self.machines.values():
+            m.sample(dt_util.utcnow(), self._watts(m.sensor))
+        values = {k: self._number(k) for k in MEASUREMENTS}
+        missing = [self.config[k] for k, v in values.items() if v is None]
+        if missing:
+            self.problem = "No value from " + ", ".join(missing)
+            self.now, self.last = {}, None
+            self.async_set_updated_data(None)
+            return
+        reported = max(self.hass.states.get(self.config[k]).last_reported for k in MEASUREMENTS)
+        if dt_util.utcnow() - reported > FROZEN:
+            self.problem = f"The sensors have not changed since {dt_util.as_local(reported):%H:%M}. Check the connection to the inverter."
+            self.now, self.last = {}, None
+            self.async_set_updated_data(None)
+            return
+        soc, load, pv, grid, battery = (values[k] for k in ("soc", "load_power", "pv_power", "grid_power", "battery_power"))
+        off = grid + pv + battery - load
+        self.problem = (
+            f"The readings do not add up by {abs(off):.0f} W. Check that the right sensors are chosen."
+            if abs(off) > 1500 else ""
+        )
+        if self.sim_soc is None or self.controls:
+            self.sim_soc = soc  # with mode: control the plan is about the real battery
+        if self.last and self.command and self.now:
+            seconds = (now - self.last).total_seconds()
+            if 0 < seconds <= LONGEST_GAP:
+                self._account(self.last, seconds, soc)
+        self.history.add(now, load, pv)
+        if may_be_reduced(soc, grid, battery):
+            self.forecast.mark_reduced(now)
+        self.quarters.add(now, pv, load, grid, battery, soc, self.sim_soc)
+        new_slot = slot_start(now) != self._planned
+        self.now = {"time": now.isoformat(), "soc": soc, "load": load, "pv": pv, "grid": grid, "battery": battery}
+        self.last = now
+        await self._check_settings(now)
+        if new_slot:
+            self._planned = slot_start(now)  # set first, so a slow plan is not started twice
+            await self.async_replan(now)
+        self.async_set_updated_data(None)
+
+    @property
+    def controls(self) -> bool:
+        return self.config["mode"] == "control"
+
+    def _account(self, since: datetime, seconds: float, soc_now: float) -> None:
+        """Book the last minute on both sides: measured, and simulated with the same house use and solar."""
+        s, old = self.settings, self.now
+        if self.controls:  # nothing to compare: both sides would be ours
+            self.peaks["real"].add(since, old["grid"], seconds)
+            self._quarter = [a + b * seconds for a, b in zip(self._quarter, (1, old["grid"], old["grid"]))]
+            return
+        day = self.days.setdefault(
+            since.date().isoformat(),
+            {"real": Totals(start_soc=old["soc"], soc=old["soc"]), "sim": Totals(start_soc=self.sim_soc, soc=self.sim_soc)},
+        )
+        while len(self.days) > KEEP_DAYS:
+            del self.days[min(self.days)]
+        result = step(self.sim_soc, old["load"], old["pv"], self.command, seconds, s)
+        day["real"].add(since, old["grid"], seconds, soc_now, s)
+        day["sim"].add(since, result.grid_w - min(result.unused_solar_w, s.max_export_w), seconds, result.soc, s)
+        self.peaks_since = self.peaks_since or since.isoformat()
+        self.peaks["real"].add(since, old["grid"], seconds)
+        self.peaks["sim"].add(since, result.grid_w, seconds)
+        self.sim_soc = result.soc
+        self._quarter[0] += seconds
+        self._quarter[1] += old["grid"] * seconds
+        self._quarter[2] += result.grid_w * seconds
+
+    async def async_replan(self, now: datetime | None = None) -> None:
+        async with self._planning:
+            await self._replan(now or dt_util.now())
+
+    def _expected(self, utc: datetime, now: datetime) -> tuple[float | None, float, float]:
+        """Solar as the service says it, solar as we expect it, and house use, for one quarter hour."""
+        local = dt_util.as_local(utc)
+        raw = self.solar.get(utc.replace(minute=0).isoformat())
+        solar = self.history.solar(local, now) if raw is None else self.forecast.correct(local, raw)
+        return raw, solar, self.history.load(local, now, self.settings.default_load_w) * self.trend
+
+    def _house(self, now: datetime, expected: list[float]) -> tuple[list[float], list[float]]:
+        """House use from now on, likely and careful. A running washing machine or dryer is added for as long as it lasts."""
+        utc = dt_util.as_utc(slot_start(now))
+        known = sum(m.average(utc - 2 * SLOT, utc) for m in self.machines.values())
+        out = [list(x) for x in self.history.surprise(now, expected, known)]
+        for m in self.machines.values():
+            for i, watts in enumerate(m.remaining(dt_util.utcnow(), self.settings)[: len(expected)]):
+                for course in out:
+                    course[i] += watts
+        return out[0], out[1]
+
+    async def _replan(self, now: datetime) -> None:
+        if self.sim_soc is None:
+            return
+        s = self.settings
+        first = dt_util.as_utc(slot_start(now))
+        self.forecast.learn(self.history.days, now.date())
+        self.trend = self.history.trend(now)
+        slots = []
+        for i in range(PLAN_SLOTS):
+            utc = first + i * SLOT
+            local = dt_util.as_local(utc)
+            raw, solar, house = self._expected(utc, now)
+            if local.date() == now.date():
+                self.forecast.remember(local, raw, solar, house)
+            slots.append(Slot(
+                local, house * (1 + s.load_safety_percent / 100), solar,
+                self.storm or online.alert_at(self.alerts, utc),
+            ))
+        peaks = self.peaks["real" if self.controls else "sim"]
+        reached = {m: peaks.month(m) for m in list(peaks.months)}
+        likely, careful = self._house(now, [x.load_w for x in slots])
+        for x, watts in zip(slots, likely):
+            x.load_w = watts
+        past = [*self.history.past([x.start for x in slots]), [w - x.pv_w for w, x in zip(careful, slots)]]
+        before = self.plan[0].action if self.plan else ""
+        self.plan = await self.hass.async_add_executor_job(
+            make_plan, self.sim_soc, slots, s, reached, past, before
+        )
+        self.command = self.plan[0].command()
+        if self.now:
+            seconds, real, sim = self._quarter
+            self._quarter = [0.0, 0.0, 0.0]
+            averages = (round(real / seconds), round(sim / seconds)) if seconds else (None, None)
+            self.track.append([
+                now.isoformat(), self.now["soc"], round(self.sim_soc, 1), *averages,
+                round(self.now["load"]), round(self.now["pv"]),
+            ])
+            self.track = self.track[-192:]
+            await self.hass.async_add_executor_job(self._write_log, now, averages)
+            if self.last == now or self.last is None or (now - self.last).total_seconds() < 120:
+                # In the background: the inverter can need some time for each setting
+                self.config_entry.async_create_background_task(
+                    self.hass, self._control(now, self.plan[0], self.now["soc"]), "battery_planner_write"
+                )
+        await self._write_forecasts(now)
+        await self.store.async_save(self._to_save())
+
+    async def _write_forecasts(self, now: datetime) -> None:
+        """Each finished day once, forecast beside real."""
+        for day in sorted(self.forecast.days):
+            if self.forecast.written < day < now.date().isoformat():
+                rows = self.forecast.rows(day, self.history.days)
+                if rows:
+                    await self.hass.async_add_executor_job(self._append, f"forecast-{day[:7]}.csv", rows)
+                self.forecast.written = day
+
+    def _write_log(self, now: datetime, averages: tuple) -> None:
+        """One line per decision, for the comparison after one or two weeks."""
+        p, n, copilot = self.plan[0], self.now, self._copilot()
+        row = {
+            "time": now.isoformat(timespec="seconds"), "price_cents": p.price,
+            "load_w": n["load"], "solar_w": n["pv"],
+            "real_soc": n["soc"], "real_grid_w": n["grid"], "real_battery_w": n["battery"],
+            "copilot_grid_limit_w": copilot["copilot_limit"], "copilot_target_soc": copilot["copilot_soc"],
+            "copilot_grid_charge": copilot["copilot_charge"], "copilot_current_a": copilot["copilot_current"],
+            "simulated_soc": round(self.sim_soc, 1), "plan_action": p.action, "plan_grid_limit_w": p.grid_limit_w,
+            "plan_target_soc": p.target_soc, "plan_grid_charge": p.grid_charge,
+            "plan_current_a": p.grid_charge_current, "plan_reason": p.reason,
+            "network_block": p.block, "export_price_cents": export_price(now, self.settings),
+            "real_grid_average_w": averages[0], "simulated_grid_average_w": averages[1],  # since the line before
+        }
+        self._append(f"decisions-{now:%Y-%m}-v3.csv", [row])
+
+    def _append(self, name: str, rows: list[dict]) -> None:
+        self.folder.mkdir(exist_ok=True)
+        path = self.folder / name
+        new = not path.exists()
+        with path.open("a", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, rows[0].keys())
+            if new:
+                writer.writeheader()
+            writer.writerows(rows)
+
+    async def _control(self, now: datetime, plan, soc: float) -> None:
+        await self.writer.run(now, plan, soc, self.problem.rstrip("."))
+        await self.store.async_save(self._to_save())
+        self.async_set_updated_data(None)
+
+    async def async_resume_control(self) -> None:
+        self.writer.resume()
+        await self.async_replan()
+        self.async_set_updated_data(None)
+
+    async def async_hand_back(self) -> None:
+        await self.writer.hand_back(dt_util.now())
+        await self.store.async_save(self._to_save())
+        self.async_set_updated_data(None)
+
+    async def async_set_storm(self, on: bool) -> None:
+        self.storm = on
+        await self.async_replan()
+        self.async_set_updated_data(None)
+
+    def _notes(self) -> str:
+        """Everything the person should know, on top of both pages."""
+        old = "No price list is valid today, so the last one for this season is used. Please enter the new prices." if missing(
+            self.settings.prices, dt_util.now().date()) else ""
+        return " ".join(x for x in (self.mistake, self.problem, old) if x)
+
+    # For the page and the sensors --------------------------------------------------------
+
+    def power_data(self) -> dict | None:
+        """The network power charge of this month, on both sides."""
+        if not self.settings.power_charge:
+            return None
+        name = dt_util.now().strftime("%Y-%m")
+        table = network.power_table(name, {k: p.month(name) for k, p in self.peaks.items()}, self.settings)
+        return {**table, "since": self.peaks_since}
+
+    def forecast_data(self) -> dict:
+        """Yesterday, today and tomorrow: [time, solar real, solar forecast, service's forecast, house real, forecast]."""
+        now, points = dt_util.now(), []
+        utc, end = (dt_util.as_utc(dt_util.start_of_local_day(now.date() + timedelta(days=d))) for d in (-1, 2))
+        while utc < end:
+            local = dt_util.as_local(utc)
+            day, slot = local.date().isoformat(), slot_of(local)
+            real = self.history.days.get(day, {}).get(slot)
+            raw, used, house = (
+                self._expected(utc, now) if local.date() > now.date()
+                else self.forecast.days.get(day, {}).get(slot, (None, None, None))
+            )
+            values = (real and real[1], used, raw, real and real[0], house)
+            points.append([local.isoformat(), *(None if v is None else round(v) for v in values)])
+            utc += SLOT
+        f = self.forecast
+        return {
+            "points": points, **f.table(self.history.days), "panels": bool(f.panels),
+            "service": bool(self.solar), "days_used": f.days_used, "day_factor": f.day_factor,
+            "hours": {str(h): v for h, v in sorted(f.hours.items())},
+        }
+
+    def _weather_entity(self) -> str | None:
+        chosen = self.config[CONF_WEATHER]  # "" means no weather
+        return find_weather(self.hass) if chosen == "auto" else chosen
+
+    def _weather(self) -> dict | None:
+        """The weather for the 3D picture, from a weather entity Home Assistant already has. The planner does not use it."""
+        entity = self._weather_entity()
+        state = self.hass.states.get(entity) if entity else None
+        if state is None or state.state == "unavailable":
+            return None
+        condition, clouds = state.state, state.attributes.get("cloud_coverage")
+        if condition not in CONDITIONS:  # some services sometimes give no usual word; the clouds still say something
+            if clouds is None:
+                return None
+            condition = "cloudy" if clouds >= 75 else "partlycloudy" if clouds >= 20 else "sunny"
+        degrees = state.attributes.get("temperature")
+        if degrees is not None and state.attributes.get("temperature_unit") == "°F":
+            degrees = (degrees - 32) / 1.8
+        return {"state": condition, "temperature": degrees}
+
+    def show_data(self) -> dict:
+        """Everything the energy page needs: yesterday, today and tomorrow in quarter hours, and the totals."""
+        now, plan = dt_util.now(), {p.start: p for p in self.plan}
+        current, days = slot_start(now), []
+        for offset in (-1, 0, 1):
+            date = now.date() + timedelta(days=offset)
+            utc = dt_util.as_utc(dt_util.start_of_local_day(date))
+            end = dt_util.as_utc(dt_util.start_of_local_day(date + timedelta(days=1)))
+            name, slots = date.isoformat(), {}
+            real, kept = self.quarters.rows(name), self.forecast.days.get(name, {})
+            while utc < end:  # by clock time, so that the two days with a clock change also have 96 places
+                local = dt_util.as_local(utc)
+                k, p = slot_of(local), plan.get(local.isoformat())
+                solar, house = self._expected(utc, now)[1:] if offset > 0 else kept.get(k, (None, None, None))[1:]
+                slots[k] = {
+                    "price": round(price(local, self.settings), 2),
+                    "real": [round(v, 1) for v in real[k][:5]] if k in real else None,
+                    "sim": round(real[k][5], 1) if k in real else None,
+                    "plan": [p.pv_w, p.load_w, p.grid_w, p.battery_w, p.soc] if p and local > current else None,
+                    "solar": None if solar is None else round(solar), "house": None if house is None else round(house),
+                }
+                utc += SLOT
+            days.append({"day": name, "slots": [slots.get(k) for k in range(96)]})
+        week = [self.days[d] for d in sorted(self.days)[-7:]]
+        sun = {}
+        for name in ("sunrise", "sunset"):
+            at = get_astral_event_date(self.hass, name, now.date())
+            local = dt_util.as_local(at) if at else None
+            sun[name] = local.hour + local.minute / 60 if local else {"sunrise": 6, "sunset": 18}[name]
+        return {
+            "time": now.isoformat(), "now": self.now, "mode": self.writer.sentence,
+            "problem": self._notes(), "storm": self.storm, "sun": sun, "weather": self._weather(),
+            "alerts": [a for a in self.alerts if datetime.fromisoformat(a["end"]) > now],
+            "limit": grid_limit(now, self.settings), "days": days, "miss": self.forecast.usual_miss(self.history.days),
+            "power": self.power_data(), "blocks": self._block_info(now), "heat": heat(self.history.days, now),
+            "compare": {
+                "days": len(week), "hours": sum(d["real"].hours for d in week),
+                **{k: sum(fair_cost(d[k], self.settings) for d in week) for k in ("real", "sim")},
+            },
+        }
+
+    def laundry_data(self) -> dict:
+        """The traffic light for washing and drying, for today and tomorrow. Made once per quarter hour."""
+        now = dt_util.now()
+        s, utc_now = self.settings, dt_util.utcnow()
+        running = {n: len(m.remaining(utc_now, s)) for n, m in self.machines.items() if m.since}
+        usual = {n: m.typical() for n, m in self.machines.items()}
+        runs = {n: usual[n]["profile"] if usual.get(n) else guess(s) for n in MACHINES}
+        key = slot_start(now), bool(self.now), tuple(running)
+        if self._laundry is None or self._laundry[0] != key:
+            first = dt_util.as_utc(slot_start(now))
+            end = dt_util.as_utc(dt_util.start_of_local_day(now.date() + timedelta(days=2)))
+            count = int((end - first) / SLOT) + max(len(r) for r in runs.values()) - 1
+            actions = {p.start: p.action for p in self.plan}
+            hours = []
+            for i in range(count):
+                utc = first + i * SLOT
+                local = dt_util.as_local(utc)
+                _, solar, house = self._expected(utc, now)
+                hours.append(laundry.Hour(local, house, solar, actions.get(local.isoformat(), "use")))
+            for h, watts in zip(hours, self._house(now, [h.load_w for h in hours])[0]):
+                h.load_w = watts
+            self._laundry = key, laundry.advise(hours, self.now.get("soc"), s, runs, running)
+        advice = self._laundry[1]
+        return {"time": now.isoformat(), **advice, "basis": laundry.basis(usual, s), "words": laundry.words(advice, now, {
+            n: dt_util.as_local(end) for n, m in self.machines.items() if (end := m.ends(utc_now))
+        })}
+
+    def _block_info(self, now: datetime) -> dict:
+        """For the energy page: which blocks this season has, when they apply, and when each one comes next."""
+        times = network.block_times(now.year, now.month)
+        clock = now.replace(tzinfo=None)
+        ahead = {b: network.next_time(clock, b) for b in times}
+        return {
+            "winter": network.high_season(now.month),
+            "times": {str(b): t for b, t in times.items()},
+            "next": {str(b): t.isoformat() if t else None for b, t in ahead.items()},
+        }
+
+    def page_data(self) -> dict:
+        days = []
+        for name in sorted(self.days):
+            real, sim = self.days[name]["real"], self.days[name]["sim"]
+            days.append({
+                "day": name, "real": real.as_dict(), "sim": sim.as_dict(),
+                "real_fair": fair_cost(real, self.settings), "sim_fair": fair_cost(sim, self.settings),
+            })
+        return {
+            "subtitle": self.writer.sentence, "now": self.now, "sim_soc": self.sim_soc,
+            "problem": self._notes(), "storm": self.storm,
+            "alerts": self.alerts, "fetched": self.fetched, "copilot": self._copilot(),
+            "plan": [p.as_dict() for p in self.plan], "days": days, "track": self.track,
+            "power": self.power_data(),
+            "forecast": self.forecast_data(),
+            "changes": self.changes.items[-60:], "settings_watched": len(self.changes.known),
+        }
