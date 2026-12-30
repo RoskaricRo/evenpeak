@@ -69,7 +69,7 @@ Prices are price lists, as on your bill: each list has its days, and each time o
 
 | Page | For |
 |---|---|
-| **Battery plan** | the plan with reasons, the comparison, forecast beside real, and every setting that was changed in the inverter |
+| **Battery plan** | the plan with reasons, a place to change it by hand (extra power, or a battery charge), the comparison, forecast beside real, and every setting that was changed in the inverter |
 | **Energy view** | the 3D picture with live power and weather, and graphs |
 | **Pranje** (Slovenian for washing) | a traffic light: is now a good time for the washing machine or the dryer? This page is in Slovenian only |
 

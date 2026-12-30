@@ -9,6 +9,8 @@ Every 15 minutes a new plan is made for the next 36 hours.
 5. **Reserve:** the battery keeps enough that any of the last 28 days could come again without going over the limit. When the house suddenly takes much more than expected, the plan assumes this can last 4 hours and raises the grid limit early, so that the battery does not run empty.
 6. **Severe weather:** the battery is filled before the warning starts and stays full until it ends. The Storm switch does the same by hand.
 
+7. **Your own changes:** nothing can know that somebody will cook for four hours. With "Change the plan" on the page Battery plan you add extra power for some hours, and the plan stores energy for it. You can also ask for a battery charge at a chosen time. It has priority over price, but it never goes over your grid limit, and a weather warning goes first. The page says when the charge makes a new highest grid power for the month. With `observe` and `rehearse` this changes only the plan.
+
 Small gains do not change the action, so the plan does not jump.
 
 ## Limits

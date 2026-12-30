@@ -453,3 +453,42 @@ async def test_forecast_beside_real_data(recorder_mock, hass, aioclient_mock, en
     assert [call[1].query["past_days"] for call in aioclient_mock.mock_calls if "open-meteo" in str(call[1])].count("28") == 1
     assert hass.data[DOMAIN].forecast.hours == c.forecast.hours
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.freeze_time("2026-12-28T14:00:00+00:00")
+async def test_a_person_changes_the_plan(hass, aioclient_mock, entry, hass_client, hass_client_no_auth, tmp_path):
+    calls = []
+    hass.bus.async_listen("call_service", lambda e: calls.append(e.data))
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    url, c = "/api/battery_planner/own", hass.data[DOMAIN]
+    assert (await (await hass_client_no_auth()).post(url, json={"remove": 1})).status == 401
+    client = await hass_client()
+
+    async def send(body):
+        answer = await client.post(url, json=body)
+        assert answer.status == 200
+        return (await answer.json())["wrong"]
+
+    before = [p.load_w for p in c.plan]
+    assert await send({"add": {"kind": "load", "watts": 2500, "hours": 4}}) == ""
+    assert [round(p.load_w - b) for p, b in zip(c.plan, before)] == [2500] * 16 + [0] * 128
+    assert "15 minutes" in await send({"add": {"kind": "charge", "target": 90, "hours": 0}})
+    assert await send([1]) and await send({"add": "x"})
+    assert await send({"add": {"kind": "charge", "target": 90, "hours": 2, "start": c.plan[4].start}}) == ""
+    assert [p.manual for p in c.plan[:14]] == [False] * 4 + [True] * 8 + [False] * 2
+    shown = await (await client.get(url)).json()
+    assert [i["kind"] for i in shown["items"]] == ["load", "charge"] and shown["items"][1]["reaches"] == c.plan[11].soc
+    assert (await (await client.get("/api/battery_planner/data")).json())["own"]["items"] == shown["items"]
+    assert (await client.get("/api/battery_planner/laundry")).status == 200
+
+    assert await hass.config_entries.async_reload(entry.entry_id)  # both are kept
+    await hass.async_block_till_done(wait_background_tasks=True)
+    c = hass.data[DOMAIN]
+    assert len(c.own) == 2 and c.plan[4].manual
+    assert await send({"remove": 2}) == "" and await send({"remove": 77}) == ""
+    assert not any(p.manual for p in c.plan) and c.plan[0].extra_w == 2500
+    lines = (Path(hass.config.path(DOMAIN)) / "plan-changes-2026-12.csv").read_text().splitlines()
+    assert [x.split(",")[1:3] for x in lines[1:]] == [["added", "load"], ["added", "charge"], ["removed", "charge"]]
+    assert not [x for x in calls if x["domain"] not in ("persistent_notification",)]  # nothing goes to the inverter
+    assert await hass.config_entries.async_unload(entry.entry_id)

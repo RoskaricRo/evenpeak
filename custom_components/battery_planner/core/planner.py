@@ -17,6 +17,8 @@ GRID = 2  # battery levels are searched in steps of 2 %
 WEIGHT = 3.0  # one bad day sets the charge for the whole month, so a higher peak counts more than its daily share
 STEADY = 0.5  # cents per quarter hour: a smaller gain is no reason to change what the battery does
 LEVELS = (0.0, 0.1, 0.2, 0.35, 0.5, 0.7)  # grid caps that are tried, between the lowest billed power and the limit
+MANUAL = 100.0  # cents for each % that is missing when a manual charge ends: the person asked for it, so it comes before price
+SOON = 0.05  # cents for each % and quarter hour, so that a manual charge does not wait until the last moment
 SHORT = 30.0  # cents for each kWh and quarter hour below what a heavy day would need
 
 
@@ -26,6 +28,8 @@ class Slot:
     load_w: float
     pv_w: float
     alert: bool = False
+    charge_to: float | None = None  # a person asked for this battery level here
+    extra_w: float = 0.0  # part of load_w that a person added
 
 
 @dataclass
@@ -45,6 +49,8 @@ class PlanSlot:
     grid_charge: bool
     grid_charge_current: float
     block: int = 0  # time block of the network charge
+    manual: bool = False  # a person asked for this charge
+    extra_w: float = 0.0  # part of load_w that a person added
 
     def command(self) -> Command:
         return Command(self.grid_limit_w, self.target_soc, self.grid_charge, self.grid_charge_current)
@@ -57,10 +63,10 @@ def slot_start(when: datetime) -> datetime:
     return when.replace(minute=when.minute // 15 * 15, second=0, microsecond=0)
 
 
-def _command(action: tuple[str, int], soc: float, limit: float, floor: float) -> Command:
+def _command(action: tuple[str, int], soc: float, limit: float, floor: float, charge_to: float | None = None) -> Command:
     kind, amps = action
     if kind == "charge":
-        return Command(limit, 100.0, True, amps)
+        return Command(limit, 100.0 if charge_to is None else max(charge_to, soc), True, amps)
     if kind == "hold":
         return Command(limit, max(floor, soc), False, 0)
     return Command(limit, floor, False, 0)
@@ -174,7 +180,15 @@ def _search(
 
     currents = sorted({a for a in (1, 2, 4, 6, 8) if a < s.max_grid_charge_current} | {s.max_grid_charge_current})
 
+    manual = [x.charge_to is not None and not x.alert for x in slots]
+    last = [m and (i + 1 == len(slots) or slots[i + 1].charge_to != slots[i].charge_to) for i, m in enumerate(manual)]
+
+    def command(i: int, soc_now: float, action: tuple[str, int]) -> Command:
+        return _command(action, soc_now, limits[i], floors[i], slots[i].charge_to if manual[i] else None)
+
     def actions(i: int) -> list[tuple[str, int]]:
+        if manual[i]:
+            return [("charge", a) for a in currents]
         out = [("use", 0), ("hold", 0)]
         if slots[i].alert or grid_charge_allowed(slots[i].start, s):
             out += [("charge", a) for a in currents]
@@ -182,7 +196,7 @@ def _search(
 
     def slot_cost(i: int, soc_now: float, action: tuple[str, int]) -> tuple[float, float]:
         x = slots[i]
-        r = step(soc_now, x.load_w, x.pv_w, _command(action, soc_now, limits[i], floors[i]), SECONDS, s)
+        r = step(soc_now, x.load_w, x.pv_w, command(i, soc_now, action), SECONDS, s)
         cost = max(0.0, r.grid_w) / 4000 * prices[i]
         cost += max(0.0, r.battery_w) / 4000 * s.wear_cents_per_kwh
         cost -= min(s.max_export_w, r.unused_solar_w) / 4000 * sold[i]
@@ -190,6 +204,8 @@ def _search(
         if action[0] == "charge":
             # Same idle loss as holding, so a tiny current is no trick to save it. Equal cost: gentler current.
             cost += s.held_overhead_w / 4000 * prices[i] + 0.0005 * action[1]
+        if manual[i]:
+            cost += max(0.0, x.charge_to - r.soc) * (MANUAL if last[i] else SOON)
         if (x.start.hour, x.start.minute) == (21, 0):
             cost -= soc_now / 100 * s.capacity_kwh * s.spare_cents_per_kwh
         if x.alert:
@@ -245,13 +261,14 @@ def _search(
     for i, x in enumerate(slots):
         action = first(now) if i == 0 else choice[i][min(100 // GRID, round(now / GRID))]
         cost += slot_cost(i, now, action)[0] + short(i, now)
-        cmd = _command(action, now, limits[i], floors[i])
+        cmd = command(i, now, action)
         r = step(now, x.load_w, x.pv_w, cmd, SECONDS, s)
         plan.append(
             PlanSlot(
                 x.start.isoformat(), action[0], "", round(prices[i], 2), round(x.load_w), round(x.pv_w),
                 round(r.grid_w - r.unused_solar_w), round(r.battery_w), round(r.soc, 1), x.alert, cmd.grid_limit_w,
                 round(cmd.target_soc, 1), cmd.grid_charge, cmd.grid_charge_current, block(x.start),
+                manual[i], x.extra_w,
             )
         )
         now = r.soc
@@ -264,7 +281,7 @@ def _finish(plan: list[PlanSlot], prices: list[float], s: Settings) -> None:
     target = None
     for i in range(len(plan) - 1, -1, -1):
         p = plan[i]
-        if p.action == "charge":
+        if p.action == "charge" and not p.manual:
             target = target if target is not None else min(100.0, float(int(p.soc + 0.999)))
             p.target_soc = target
         else:
@@ -272,6 +289,8 @@ def _finish(plan: list[PlanSlot], prices: list[float], s: Settings) -> None:
         later = prices[i + 1 :]
         if p.alert:
             p.reason = "Bad weather: fill the battery and keep it full"
+        elif p.manual:
+            p.reason = f"Your manual charge to {p.target_soc:.0f} %"
         elif p.action == "charge":
             if any(q.alert for q in plan[i + 1 :]):
                 p.reason = "Bad weather is coming: charge before it starts"

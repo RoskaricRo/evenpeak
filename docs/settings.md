@@ -44,6 +44,7 @@ If you then save on the settings page, your file is kept as `settings-with-mista
 |---|---|
 | `decisions-YYYY-MM-v3.csv` | one line for each quarter hour: measured, set in the inverter, and planned |
 | `writes-YYYY-MM.csv` | what was written, or with `rehearse` what would be written |
+| `plan-changes-YYYY-MM.csv` | what somebody added with "Change the plan", or removed |
 | `setting-changes-YYYY-MM.csv` | every setting of the inverter that anybody changed |
 | `forecast-YYYY-MM.csv` | forecast beside real |
 | `past-hours.csv` | hourly averages that Home Assistant still knows, for tests with your own data |

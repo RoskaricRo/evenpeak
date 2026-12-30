@@ -19,7 +19,7 @@ from .coordinator import PlannerCoordinator
 from .core.prices import choose, compile_lists, normal
 from .settings_file import async_load, async_present, backup, path_of, write
 
-VERSION = "0.10.1"
+VERSION = "0.11.0"
 PANEL_JS = "/battery_planner_static/panel.js"
 SHOW = f"/battery_planner_static/show-{VERSION}"  # the version is in the address, so no old file stays in a browser
 
@@ -64,6 +64,30 @@ class LaundryView(DataView):
         if coordinator is None:
             return self.json_message("Evenpeak is not running", 503)
         return self.json(coordinator.laundry_data())
+
+
+class OwnView(DataView):
+    """Extra power and battery charges that a person adds to the plan. Everyone who can log in may use it."""
+
+    url = "/api/battery_planner/own"
+    name = "api:battery_planner:own"
+
+    async def post(self, request):
+        coordinator = self.hass.data.get(DOMAIN)
+        if coordinator is None:
+            return self.json_message("Evenpeak is not running", 503)
+        try:
+            asked = await request.json()
+            await coordinator.async_change_plan(asked.get("add"), asked.get("remove"))
+        except (ValueError, AttributeError) as err:
+            return self.json({"wrong": str(err)})
+        return self.json({"wrong": ""})
+
+    async def get(self, request):
+        coordinator = self.hass.data.get(DOMAIN)
+        if coordinator is None:
+            return self.json_message("Evenpeak is not running", 503)
+        return self.json(coordinator.own_data())
 
 
 class PricesView(DataView):
@@ -122,6 +146,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.http.register_view(ShowView(hass))
         hass.http.register_view(LaundryView(hass))
         hass.http.register_view(PricesView(hass))
+        hass.http.register_view(OwnView(hass))
         await hass.http.async_register_static_paths(
             [
                 StaticPathConfig(PANEL_JS, str(Path(__file__).parent / "panel.js"), False),

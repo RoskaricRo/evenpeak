@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from custom_components.battery_planner.core import network, online
+from custom_components.battery_planner.core import network, online, own
 from custom_components.battery_planner.core.battery import Command, step
 from custom_components.battery_planner.core.changes import Changes
 from custom_components.battery_planner.core.compare import Peaks, Totals, fair_cost
@@ -488,3 +488,63 @@ def test_usual_miss_needs_three_full_days():
     assert f.usual_miss(real) is None
     f, real = make_days(lambda d, slot, w: w * 0.8, days=6)
     assert f.usual_miss(real) == pytest.approx(0.2)
+
+
+def _evening(charge=(), extra=()):
+    """12:00 to 24:00, 1 kW house use. `charge` and `extra`: {hour: value}."""
+    start = datetime.fromisoformat("2027-01-13T12:00:00+01:00")
+    out = []
+    for i in range(48):
+        t = start + timedelta(minutes=15 * i)
+        more = dict(extra).get(t.hour, 0)
+        out.append(Slot(t, 1000 + more, 0, False, dict(charge).get(t.hour), more))
+    return out
+
+
+def test_a_manual_charge_reaches_its_level_even_when_energy_is_expensive():
+    plain = make_plan(50, _evening(), S, {"2027-01": {1: 5000, 2: 5000}})
+    assert all(p.action != "charge" for p in plain if p.start[11:13] in ("18", "19"))
+    plan = make_plan(50, _evening(charge={18: 70, 19: 70}), S, {"2027-01": {1: 5000, 2: 5000}})
+    mine = [p for p in plan if p.manual]
+    assert [p.start[11:16] for p in mine] == ["18:00", "18:15", "18:30", "18:45", "19:00", "19:15", "19:30", "19:45"]
+    assert mine[-1].soc >= 69.5 and all(p.action == "charge" and p.grid_charge for p in mine)
+    assert all(p.target_soc >= 70 and p.reason == f"Your manual charge to {p.target_soc:.0f} %" for p in mine)
+    assert all(p.grid_w <= S.limit_weekday_w for p in plan)
+
+
+def test_a_manual_charge_keeps_a_fuller_battery():
+    mine = [p for p in make_plan(90, _evening(charge={13: 60}), S) if p.manual]
+    assert len(mine) == 4 and mine[-1].soc >= 89
+
+
+def test_extra_power_makes_the_plan_store_more_before_the_evening():
+    peaks = {"2027-01": {1: 4000, 2: 4000}}
+    plain = make_plan(40, _evening(), S, peaks)
+    more = make_plan(40, _evening(extra={16: 2500, 17: 2500, 18: 2500, 19: 2500}), S, peaks)
+    at = lambda plan: next(p.soc for p in plan if p.start[11:16] == "15:45")
+    assert at(more) > at(plain) + 10 and next(p for p in more if p.start[11:16] == "18:00").extra_w == 2500
+
+
+def test_own_changes_are_checked():
+    now = datetime.fromisoformat("2027-01-13T14:07:30+00:00")
+    a = own.make({"kind": "load", "watts": "2500", "hours": "4"}, now, [])
+    assert (a["start"], a["end"], a["amount"]) == ("2027-01-13T14:00:00+00:00", "2027-01-13T18:00:00+00:00", 2500)
+    b = own.make({"kind": "charge", "target": 80, "hours": 1, "start": "2027-01-13T17:00:00+01:00"}, now, [a])
+    assert b["id"] == 2 and b["start"] == "2027-01-13T16:00:00+00:00"
+    at = datetime.fromisoformat("2027-01-13T17:15:00+01:00")
+    assert own.extra_watts([a, b, a], at) == 5000 and own.charge_to([a, b], at) == 80
+    assert own.charge_to([a, b], at + timedelta(hours=1)) is None and own.running([a, b], at + timedelta(hours=1)) == [a]
+    for wrong in ({}, {"kind": "sell", "watts": 1, "hours": 1}, {"kind": "load", "watts": "x", "hours": 1}, {"kind": "load", "watts": "nan", "hours": 1},
+                  {"kind": "load", "watts": 100, "hours": "nan"}, {"kind": "load", "watts": 100, "hours": 99}, {"kind": "charge", "target": 120, "hours": 1},
+                  {"kind": "load", "watts": 100, "hours": 1, "start": "2027-01-13T17:00:00"}, {"kind": "load", "watts": 100, "hours": 1, "start": "2027-01-20T17:00:00+01:00"}, []):
+        with pytest.raises(ValueError):
+            own.make(wrong, now, [])
+
+
+def test_announced_power_is_not_counted_twice():
+    h, now = History(), datetime.fromisoformat("2027-01-13T17:00:00+01:00")
+    for t in (now - timedelta(minutes=15), now - timedelta(minutes=30)):
+        h.add(t, 3500, 0)
+    assert h.surprise(now, [1000.0] * 40)[0][0] > 2500
+    assert h.surprise(now, [1000.0] * 40, planned=2500)[0][0] == pytest.approx(1000)
+    assert h.surprise(now, [1000.0] * 40, planned=6000)[0][0] == pytest.approx(1000)  # announced more than it takes

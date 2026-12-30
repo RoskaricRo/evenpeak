@@ -188,12 +188,14 @@ function forecast(f, now) {
   ].flat();
 }
 
-export function render(root, data) {
+export function render(root, data, own) {
   const wrap = el("div", { class: "wrap" });
   wrap.append(el("h1", {}, data.title || "Battery plan"), el("p", {}, data.subtitle || "Test stage. This page only reads and plans. Copilot controls the battery."));
   if (data.problem) wrap.append(el("section", { class: "note" }, el("p", {}, data.problem)));
   if (data.storm) wrap.append(el("section", { class: "note" }, el("p", {}, "Storm button is on: the plan fills the battery and keeps it full.")));
   for (const a of data.alerts || []) wrap.append(el("section", { class: "note" }, el("p", {}, `Weather warning: ${a.event}, ${a.area}, until ${a.end.slice(0, 16).replace("T", " ")}`)));
+
+  if (own) wrap.append(own);
 
   const plan = data.plan || [];
   if (plan.length) {
@@ -216,11 +218,11 @@ export function render(root, data) {
     const body = [];
     for (let i = 0; i < plan.length;) { // join equal neighbours, at most one hour, so the table stays short
       let j = i + 1;
-      while (j < plan.length && plan[j].action === plan[i].action && plan[j].price === plan[i].price && plan[j].reason === plan[i].reason && plan[j].block === plan[i].block && plan[j].grid_limit_w === plan[i].grid_limit_w && plan[j].start.slice(0, 13) === plan[i].start.slice(0, 13)) j++;
+      while (j < plan.length && plan[j].action === plan[i].action && plan[j].price === plan[i].price && plan[j].reason === plan[i].reason && plan[j].extra_w === plan[i].extra_w && plan[j].block === plan[i].block && plan[j].grid_limit_w === plan[i].grid_limit_w && plan[j].start.slice(0, 13) === plan[i].start.slice(0, 13)) j++;
       const g = plan.slice(i, j), avg = (k) => g.reduce((a, s) => a + s[k], 0) / g.length;
       const tr = el("tr", { class: level(g[0].price) }, el("td", {}, `${i === 0 || clock(g[0].start) === "00:00" ? dayName(g[0].start) + " " : ""}${clock(g[0].start)}`), el("td", { class: "p" }, num(g[0].price)), el("td", {}, g[0].block ?? ""), el("td", {}, num(g[0].grid_limit_w, 0)),
         el("td", { class: "l" }, ACTION[g[0].action] + (g[0].grid_charge ? `, ${Math.max(...g.map((s) => s.grid_charge_current))} A to ${num(g[0].target_soc, 0)} %` : "")),
-        el("td", {}, num(avg("load_w"), 0)), el("td", {}, num(avg("pv_w"), 0)), el("td", {}, num(avg("grid_w"), 0)), el("td", {}, num(g.at(-1).soc, 0)), el("td", { class: "l" }, g[0].reason));
+        el("td", {}, num(avg("load_w"), 0) + (g[0].extra_w ? ` (${num(g[0].extra_w, 0)} added)` : "")), el("td", {}, num(avg("pv_w"), 0)), el("td", {}, num(avg("grid_w"), 0)), el("td", {}, num(g.at(-1).soc, 0)), el("td", { class: "l" }, g[0].reason));
       body.push(tr); i = j;
     }
     wrap.append(el("section", {}, el("h2", {}, "Plan"), el("p", {}, "House use and solar are forecasts. Prices include energy, network energy and VAT. The limit can be lower than your setting, to keep the network power charge down."), el("div", { class: "scroll" },
@@ -260,8 +262,24 @@ if (!customElements.get("battery-planner-panel")) {
       this._timer = setInterval(() => this._load(), 60000);
       this._load();
     }
+    async _changes() { // "Change the plan" is in its own file. Without it the page still shows everything else.
+      const version = new URL(import.meta.url).searchParams.get("v");
+      try { await import(new URL(`show-${version}/own.js`, import.meta.url).href); } catch (e) { return null; }
+      const own = document.createElement("battery-planner-own");
+      own.send = (body) => this._hass.callApi("POST", "battery_planner/own", body);
+      own.addEventListener("changed", () => this._load());
+      return own;
+    }
     async _load() {
-      try { render(this.shadowRoot, await this._hass.callApi("GET", "battery_planner/data")); }
+      this._own ??= this._changes();
+      const own = await this._own;
+      if (own?.open && this.shadowRoot.childElementCount) return; // somebody is filling in the form
+      try {
+        const data = await this._hass.callApi("GET", "battery_planner/data");
+        if (own?.open && this.shadowRoot.childElementCount) return;
+        own?.show(data);
+        render(this.shadowRoot, data, own);
+      }
       catch (e) { if (!this.shadowRoot.childElementCount) this.shadowRoot.append(el("p", {}, "The plan could not be loaded. Is Evenpeak running?")); }
     }
   });

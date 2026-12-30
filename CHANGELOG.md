@@ -1,5 +1,10 @@
 # Changes
 
+## 0.11.0
+
+- "Change the plan" on the page Battery plan: add extra power for some hours (for example a long time of cooking), or charge the battery at a time you choose. The plan is made again at once.
+- These changes are only for the plan, unless Evenpeak controls the battery (`mode: control`). They end by themselves, survive a restart, and are kept in `plan-changes-YYYY-MM.csv`.
+
 ## 0.10.1
 
 - The way to the prices is easier to see: a big link in Configure > Prices, a button on Energy view, and the link on the device page.

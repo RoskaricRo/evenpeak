@@ -24,7 +24,7 @@ from .const import (
     CONDITIONS, CONF_ALERTS, CONF_AREA, CONF_EVENTS, CONF_LOAD, CONF_PANELS, CONF_PV, CONF_WEATHER, COPILOT, DOMAIN,
     MACHINES, MEASUREMENTS, find_weather,
 )
-from .core import laundry, network, online
+from .core import laundry, network, online, own
 from .core.battery import Command, step
 from .core.changes import Changes
 from .core.compare import Peaks, Totals, fair_cost
@@ -73,6 +73,7 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
         self.forecast = Forecast()  # each day's forecast, and what is learned from it
         self.quarters = Quarters()  # for the energy page
         self.storm = False
+        self.own: list[dict] = []  # extra power and charges that a person added to the plan
         self.alerts: list[dict] = []
         self.solar: dict[str, float] = {}
         self.fetched: dict[str, str] = {}
@@ -99,6 +100,7 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
         self.sim_soc = saved.get("sim_soc")
         self.storm = saved.get("storm", False)
         self.alerts = saved.get("alerts", [])
+        self.own = own.running(saved.get("own", []), dt_util.utcnow())
         self.solar = saved.get("solar", {})
         self.fetched = saved.get("fetched", {})
         self.track = saved.get("track", [])
@@ -146,7 +148,7 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
     def _to_save(self) -> dict:
         return {
             "version": self.version, "history": self.history.as_dict(), "sim_soc": self.sim_soc, "storm": self.storm, "alerts": self.alerts,
-            "solar": self.solar, "fetched": self.fetched, "track": self.track,
+            "own": self.own, "solar": self.solar, "fetched": self.fetched, "track": self.track,
             "days": {d: {k: t.as_dict() for k, t in both.items()} for d, both in self.days.items()},
             "peaks": {k: p.as_dict() for k, p in self.peaks.items()}, "peaks_since": self.peaks_since,
             "changes": self.changes.as_dict(), "forecast": self.forecast.as_dict(),
@@ -460,11 +462,15 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
         """House use from now on, likely and careful. A running washing machine or dryer is added for as long as it lasts."""
         utc = dt_util.as_utc(slot_start(now))
         known = sum(m.average(utc - 2 * SLOT, utc) for m in self.machines.values())
-        out = [list(x) for x in self.history.surprise(now, expected, known)]
+        planned = max(own.extra_watts(self.own, utc - i * SLOT) for i in range(3))
+        out = [list(x) for x in self.history.surprise(now, expected, known, planned)]
         for m in self.machines.values():
             for i, watts in enumerate(m.remaining(dt_util.utcnow(), self.settings)[: len(expected)]):
                 for course in out:
                     course[i] += watts
+        for i in range(len(expected)):
+            for course in out:
+                course[i] += own.extra_watts(self.own, utc + i * SLOT)
         return out[0], out[1]
 
     async def _replan(self, now: datetime) -> None:
@@ -473,6 +479,7 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
         s = self.settings
         first = dt_util.as_utc(slot_start(now))
         self.forecast.learn(self.history.days, now.date())
+        self.own = own.running(self.own, dt_util.as_utc(now))
         self.trend = self.history.trend(now)
         slots = []
         for i in range(PLAN_SLOTS):
@@ -484,6 +491,7 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
             slots.append(Slot(
                 local, house * (1 + s.load_safety_percent / 100), solar,
                 self.storm or online.alert_at(self.alerts, utc),
+                own.charge_to(self.own, utc), own.extra_watts(self.own, utc),
             ))
         peaks = self.peaks["real" if self.controls else "sim"]
         reached = {m: peaks.month(m) for m in list(peaks.months)}
@@ -569,6 +577,45 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
         self.storm = on
         await self.async_replan()
         self.async_set_updated_data(None)
+
+    async def async_change_plan(self, add: dict | None = None, remove: int | None = None) -> None:
+        """A person adds extra power or a charge, or takes it away. ValueError says what is wrong."""
+        now = dt_util.utcnow()
+        self.own = own.running(self.own, now)
+        if add is not None:
+            changed, what = own.make(add, now, self.own), "added"
+            self.own = [*self.own, changed]
+        else:
+            changed, what = next((c for c in self.own if c["id"] == remove), None), "removed"
+            if changed is None:
+                return
+            self.own = [c for c in self.own if c["id"] != remove]
+        local = {k: dt_util.as_local(datetime.fromisoformat(changed[k])).isoformat(timespec="minutes") for k in ("start", "end")}
+        await self.hass.async_add_executor_job(self._append, f"plan-changes-{dt_util.now():%Y-%m}.csv", [{
+            "time": dt_util.now().isoformat(timespec="seconds"), "what": what, "kind": changed["kind"], **local,
+            "amount": changed["amount"], "unit": "W" if changed["kind"] == "load" else "%",
+        }])
+        self._laundry = None  # the traffic light has to know it too
+        await self.async_replan()
+        self.async_set_updated_data(None)
+
+    def own_data(self) -> dict:
+        """The changes a person made, and what the plan makes of each charge."""
+        out, now = [], dt_util.now()
+        for c in sorted(own.running(self.own, dt_util.utcnow()), key=lambda c: c["start"]):
+            start, end = (dt_util.as_local(datetime.fromisoformat(c[k])) for k in ("start", "end"))
+            item = {**c, "start": start.isoformat(), "end": end.isoformat()}
+            slots = [p for p in self.plan if start <= datetime.fromisoformat(p.start) < end]
+            if c["kind"] == "charge" and slots:
+                item["reaches"] = slots[-1].soc
+            if c["kind"] == "load":  # what a charge at the same time does is said there
+                slots = [p for p in slots if not p.manual]
+            item["grid_w"] = max((p.grid_w for p in slots), default=None)
+            reached = self.peaks["real" if self.controls else "sim"].month(f"{now:%Y-%m}")
+            above = [p for p in slots if p.start[:7] == f"{now:%Y-%m}" and p.grid_w > reached.get(p.block, 0) + 100]
+            item["raises_peak"] = bool(above) and self.settings.power_charge
+            out.append(item)
+        return {"items": out, "time": now.isoformat(), "controls": self.controls}
 
     def _notes(self) -> str:
         """Everything the person should know, on top of both pages."""
@@ -719,7 +766,7 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
             "subtitle": self.writer.sentence, "now": self.now, "sim_soc": self.sim_soc,
             "problem": self._notes(), "storm": self.storm,
             "alerts": self.alerts, "fetched": self.fetched, "copilot": self._copilot(),
-            "plan": [p.as_dict() for p in self.plan], "days": days, "track": self.track,
+            "plan": [p.as_dict() for p in self.plan], "days": days, "track": self.track, "own": self.own_data(),
             "power": self.power_data(),
             "forecast": self.forecast_data(),
             "changes": self.changes.items[-60:], "settings_watched": len(self.changes.known),
