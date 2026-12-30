@@ -26,7 +26,7 @@ SENSORS = (
 
 async def async_setup_entry(hass, entry, async_add_entities) -> None:
     async_add_entities(PlannerSensor(hass.data[DOMAIN], *s) for s in SENSORS)
-    async_add_entities([LaundrySensor(hass.data[DOMAIN]), ControlSensor(hass.data[DOMAIN])])
+    async_add_entities([LaundrySensor(hass.data[DOMAIN]), WarningSensor(hass.data[DOMAIN]), ControlSensor(hass.data[DOMAIN])])
 
 
 class PlannerSensor(CoordinatorEntity, SensorEntity):
@@ -65,6 +65,27 @@ class ControlSensor(CoordinatorEntity, SensorEntity):
     def extra_state_attributes(self):
         w = self.coordinator.writer
         return {"mode": w.mode, "why": w.watch.paused or w.waiting, "last_write": w.watch.wrote}
+
+
+class WarningSensor(CoordinatorEntity, SensorEntity):
+    """For your own automation, for example a message on the phone."""
+
+    _attr_has_entity_name = True
+    _attr_name = "Battery warning"
+    _attr_icon = "mdi:battery-alert"
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = ["none", "too low", "too late to charge"]
+    _attr_unique_id = f"{DOMAIN}_warning"
+    _attr_device_info = {"identifiers": {(DOMAIN, "planner")}, "name": "Evenpeak", "configuration_url": "homeassistant://battery-prices"}
+
+    @property
+    def native_value(self):
+        short = self.coordinator.short
+        return "none" if not short else "too late to charge" if short["late"] else "too low"
+
+    @property
+    def extra_state_attributes(self):
+        return {"message": self.coordinator.warning, **(self.coordinator.short or {})}
 
 
 class LaundrySensor(CoordinatorEntity, SensorEntity):

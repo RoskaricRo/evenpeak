@@ -82,15 +82,18 @@ class History:
                 out.append(row)
         return out
 
-    def surprise(self, now: datetime, expected: list[float], known: float = 0.0, planned: float = 0.0) -> tuple[list[float], list[float]]:
+    def surprise(self, now: datetime, expected: list[float], known: float = 0.0, planned: float = 0.0,
+        level: float | None = None,
+    ) -> tuple[list[float], list[float]]:
         """The house use expected from now on, corrected by what the house takes now.
 
         Gives the likely course, and a careful one in which a high use goes on for some hours.
         `known` is what a washing machine or dryer took just now. It is no surprise, so it is left out.
         `planned` is extra power that a person announced. It explains a higher use, but only as much as there is.
+        `level` is what the house takes since a sudden change. Without one, the last half hour counts.
         """
         seen = [self.days.get(t.date().isoformat(), {}).get(slot_of(t)) for t in (now - QUARTER, now - 2 * QUARTER)]
-        seen = [v[0] for v in seen if v]
+        seen = [v[0] for v in seen if v] if level is None else [level]
         if not seen:
             return expected, expected
         present = max(0.0, sum(seen) / len(seen) - known)

@@ -34,7 +34,9 @@ from .core.machines import Machine, guess
 from .core.planner import SLOT, Slot, make_plan, slot_start
 from .core.prices import missing
 from .core.settings import Settings
+from .core.shortage import sentence, shortage
 from .core.show import Quarters, heat
+from .core.sudden import Sudden
 from .core.control import Watch
 from .core.tariff import export_price, grid_limit, price
 from .settings_file import path_of, read
@@ -45,6 +47,7 @@ READ_EVERY = timedelta(minutes=1)
 FROZEN = timedelta(minutes=20)  # when no sensor reported for this long, the values are old
 LONGEST_GAP = 300  # seconds; longer gaps are left out for both sides
 KEEP_DAYS = 60
+PAUSE = timedelta(minutes=5)  # between two plans inside a quarter hour, so that a stove does not cause one each minute
 PLAN_SLOTS = 144  # 36 hours
 SETTING_KINDS = ("number", "select", "switch", "time")
 
@@ -80,6 +83,11 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
         self.problem = "Waiting for the first readings"
         self.machines = {name: Machine(self.config[key]) for name, key in MACHINES.items() if self.config[key]}
         self._laundry: tuple | None = None  # the quarter hour, and its advice
+        self.sudden = Sudden()
+        self._waiting: str = ""  # a sudden change that has no new plan yet
+        self._quick: datetime | None = None  # the last plan inside a quarter hour
+        self.short: dict | None = None  # the battery will be too low for the expensive hours
+        self._told = ""
         self.trend = 1.0  # house use of the last two days against the days before
         self._quarter = [0.0, 0.0, 0.0]  # seconds, and watt-seconds real and simulated, since the last decision
         self._planned: datetime | None = None
@@ -410,13 +418,22 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
         if may_be_reduced(soc, grid, battery):
             self.forecast.mark_reduced(now)
         self.quarters.add(now, pv, load, grid, battery, soc, self.sim_soc)
+        before = self.sudden.present() or (None, self.plan[0].load_w if self.plan else load)
+        if self.sudden.add(now, load):
+            self._waiting = f"House use changed from about {before[1]:.0f} to {load:.0f} W"
         new_slot = slot_start(now) != self._planned
         self.now = {"time": now.isoformat(), "soc": soc, "load": load, "pv": pv, "grid": grid, "battery": battery}
         self.last = now
         await self._check_settings(now)
         if new_slot:
             self._planned = slot_start(now)  # set first, so a slow plan is not started twice
+            self._waiting = ""
+            await self.async_replan(now, True)
+        elif self._waiting and (self._quick is None or now - self._quick >= PAUSE):
+            self._quick = now
+            why, self._waiting = self._waiting, ""
             await self.async_replan(now)
+            await self.hass.async_add_executor_job(self._write_quick, now, why)
         self.async_set_updated_data(None)
 
     @property
@@ -447,9 +464,11 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
         self._quarter[1] += old["grid"] * seconds
         self._quarter[2] += result.grid_w * seconds
 
-    async def async_replan(self, now: datetime | None = None) -> None:
+    async def async_replan(self, now: datetime | None = None, quarter: bool = False) -> None:
+        """`quarter` is True for the plan at the start of a quarter hour. Only that one closes the averages and goes into
+        the decision log, so the log has one line for each quarter hour, whatever happens in between."""
         async with self._planning:
-            await self._replan(now or dt_util.now())
+            await self._replan(now or dt_util.now(), quarter)
 
     def _expected(self, utc: datetime, now: datetime) -> tuple[float | None, float, float]:
         """Solar as the service says it, solar as we expect it, and house use, for one quarter hour."""
@@ -461,9 +480,13 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
     def _house(self, now: datetime, expected: list[float]) -> tuple[list[float], list[float]]:
         """House use from now on, likely and careful. A running washing machine or dryer is added for as long as it lasts."""
         utc = dt_util.as_utc(slot_start(now))
-        known = sum(m.average(utc - 2 * SLOT, utc) for m in self.machines.values())
+        since, level = self.sudden.present() or (None, None)
+        if since is None:
+            known = sum(m.average(utc - 2 * SLOT, utc) for m in self.machines.values())
+        else:
+            known = sum(m.average(dt_util.as_utc(since), dt_util.utcnow() + READ_EVERY) for m in self.machines.values())
         planned = max(own.extra_watts(self.own, utc - i * SLOT) for i in range(3))
-        out = [list(x) for x in self.history.surprise(now, expected, known, planned)]
+        out = [list(x) for x in self.history.surprise(now, expected, known, planned, level)]
         for m in self.machines.values():
             for i, watts in enumerate(m.remaining(dt_util.utcnow(), self.settings)[: len(expected)]):
                 for course in out:
@@ -473,7 +496,7 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
                 course[i] += own.extra_watts(self.own, utc + i * SLOT)
         return out[0], out[1]
 
-    async def _replan(self, now: datetime) -> None:
+    async def _replan(self, now: datetime, quarter: bool) -> None:
         if self.sim_soc is None:
             return
         s = self.settings
@@ -504,7 +527,9 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
             make_plan, self.sim_soc, slots, s, reached, past, before
         )
         self.command = self.plan[0].command()
-        if self.now:
+        self.short = shortage(self.sim_soc, slots, self.plan, s, now, bool(self.short))
+        self._tell()
+        if self.now and quarter:
             seconds, real, sim = self._quarter
             self._quarter = [0.0, 0.0, 0.0]
             averages = (round(real / seconds), round(sim / seconds)) if seconds else (None, None)
@@ -514,6 +539,7 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
             ])
             self.track = self.track[-192:]
             await self.hass.async_add_executor_job(self._write_log, now, averages)
+        if self.now:
             if self.last == now or self.last is None or (now - self.last).total_seconds() < 120:
                 # In the background: the inverter can need some time for each setting
                 self.config_entry.async_create_background_task(
@@ -547,6 +573,31 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
             "real_grid_average_w": averages[0], "simulated_grid_average_w": averages[1],  # since the line before
         }
         self._append(f"decisions-{now:%Y-%m}-v3.csv", [row])
+
+    def _write_quick(self, now: datetime, why: str) -> None:
+        """Plans that were made at once after a sudden change. In their own file."""
+        p = self.plan[0]
+        self._append(f"quick-plans-{now:%Y-%m}.csv", [{
+            "time": now.isoformat(timespec="seconds"), "why": why, "battery_soc": round(self.sim_soc, 1), "plan_action": p.action,
+            "plan_grid_limit_w": p.grid_limit_w, "plan_target_soc": p.target_soc, "plan_grid_charge": p.grid_charge,
+            "plan_current_a": p.grid_charge_current, "plan_reason": p.reason, "warning": self.warning,
+        }])
+
+    @property
+    def warning(self) -> str:
+        return sentence(self.short, self.controls) if self.short else ""
+
+    def _tell(self) -> None:
+        """A notification only when there is too little time. One for each expensive period; it goes away by itself. The pages show the newest numbers."""
+        late = self.short["at"] if self.short and self.short["late"] else ""
+        if late and late != self._told:
+            persistent_notification.async_create(
+                self.hass, self.warning + "\n\n[Battery plan](/battery-planner)", "Evenpeak: battery too low for the expensive hours",
+                DOMAIN + "_short",
+            )
+        elif not late:
+            persistent_notification.async_dismiss(self.hass, DOMAIN + "_short")
+        self._told = late
 
     def _append(self, name: str, rows: list[dict]) -> None:
         self.folder.mkdir(exist_ok=True)
@@ -621,7 +672,7 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
         """Everything the person should know, on top of both pages."""
         old = "No price list is valid today, so the last one for this season is used. Please enter the new prices." if missing(
             self.settings.prices, dt_util.now().date()) else ""
-        return " ".join(x for x in (self.mistake, self.problem, old) if x)
+        return " ".join(x for x in (self.mistake, self.problem, self.warning, old) if x)
 
     # For the page and the sensors --------------------------------------------------------
 

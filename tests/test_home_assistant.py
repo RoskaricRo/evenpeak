@@ -492,3 +492,45 @@ async def test_a_person_changes_the_plan(hass, aioclient_mock, entry, hass_clien
     assert [x.split(",")[1:3] for x in lines[1:]] == [["added", "load"], ["added", "charge"], ["removed", "charge"]]
     assert not [x for x in calls if x["domain"] not in ("persistent_notification",)]  # nothing goes to the inverter
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.freeze_time("2026-12-28T16:02:00+00:00")
+async def test_a_sudden_change_gets_a_new_plan_and_a_warning(hass, aioclient_mock, entry, freezer, hass_client):
+    from homeassistant.components.persistent_notification import _async_get_or_create_notifications as notes
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    c, folder = hass.data[DOMAIN], Path(hass.config.path(DOMAIN))
+    c.sim_soc = 40.0
+
+    async def minute(load, soc=None):
+        freezer.tick(timedelta(seconds=60))
+        old = hass.states.get(c.config["load_power"])
+        hass.states.async_set(c.config["load_power"], load, {**old.attributes, "n": freezer().isoformat()})
+        grid, solar, battery = (float(hass.states.get(c.config[k]).state) for k in ("grid_power", "pv_power", "battery_power"))
+        hass.states.async_set(c.config["grid_power"], load - solar - battery, hass.states.get(c.config["grid_power"]).attributes)
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    lines = lambda: len((next(folder.glob("decisions-*.csv"))).read_text().splitlines())
+    for _ in range(4):
+        await minute(800)
+    first, logged = c.plan, lines()
+    await minute(5500)
+    assert c.plan is first  # one value can be a mistake
+    await minute(5500)
+    assert c.plan is not first and c.plan[0].load_w > first[0].load_w + 2000
+    assert lines() == logged and c._quarter[0] > 0  # the decision log and its averages do not notice it
+    quick = (folder / "quick-plans-2026-12.csv").read_text().splitlines()
+    assert len(quick) == 2 and "House use changed from about" in quick[1]
+    assert c.short["late"] and hass.states.get("sensor.evenpeak_battery_warning").state == "too late to charge"
+    assert "simulated battery" in notes(hass)["battery_planner_short"]["message"]
+    assert "not enough time" in (await (await (await hass_client()).get("/api/battery_planner/data")).json())["problem"]
+
+    c.sim_soc = 100.0  # solved
+    await c.async_replan()
+    assert "battery_planner_short" not in notes(hass) and not c.warning
+    for _ in range(9):
+        await minute(5500)
+    assert lines() == logged + 1  # one line for the new quarter hour
+    assert await hass.config_entries.async_unload(entry.entry_id)

@@ -1,5 +1,10 @@
 # Changes
 
+## 0.12.0
+
+- Sudden house use: when more than 1500 W is switched on or off, a new plan is made with the second reading, so within about two minutes. Before, it waited for the next quarter hour. These plans are in `quick-plans-YYYY-MM.csv`; `decisions-YYYY-MM-v3.csv` still has one line for each quarter hour.
+- Warning when the battery will be too low for the expensive hours: on the pages, as a notification when there is too little time left to charge, and as the sensor "Battery warning" for your own automation.
+
 ## 0.11.0
 
 - "Change the plan" on the page Battery plan: add extra power for some hours (for example a long time of cooking), or charge the battery at a time you choose. The plan is made again at once.

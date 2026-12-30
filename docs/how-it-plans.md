@@ -1,6 +1,6 @@
 # How it plans
 
-Every 15 minutes a new plan is made for the next 36 hours.
+Every 15 minutes a new plan is made for the next 36 hours. When the house suddenly takes 1500 W more or less than before, in two readings one after the other, a new plan is made at once (at most one every 5 minutes).
 
 1. **House use** comes from your own last days. It follows the last 48 hours, so it rises on cold days. After a sudden change, half of the difference is expected to be gone after 1.5 hours.
 2. **Solar** comes from Open-Meteo when panels are filled in, corrected with your real production of up to 28 days: one factor for the day and one for each hour, for example for morning shade. Without internet or panels it comes from your own past days.
@@ -10,6 +10,8 @@ Every 15 minutes a new plan is made for the next 36 hours.
 6. **Severe weather:** the battery is filled before the warning starts and stays full until it ends. The Storm switch does the same by hand.
 
 7. **Your own changes:** nothing can know that somebody will cook for four hours. With "Change the plan" on the page Battery plan you add extra power for some hours, and the plan stores energy for it. You can also ask for a battery charge at a chosen time. It has priority over price, but it never goes over your grid limit, and a weather warning goes first. The page says when the charge makes a new highest grid power for the month. With `observe` and `rehearse` this changes only the plan.
+
+8. **Warning:** each plan compares the battery level at the start of the next expensive hours with what the house needs in them. When too much is missing, it also calculates how full the battery could be with full charging power. If that is not enough either, there is too little time, and you get a notification. Otherwise more charging would raise the network power charge by more than it saves, and only the pages say so.
 
 Small gains do not change the action, so the plan does not jump.
 
@@ -24,3 +26,20 @@ Small gains do not change the action, so the plan does not jump.
 ## Washing and drying
 
 The page **Pranje** is advice only and switches nothing. Green: the price is near the lowest of the day, or the sun gives more than the house needs, and there is room under the grid limit. Yellow: a normal price, or room for one machine only. Red: an expensive hour, or no room. With a plug that measures power, it learns length and energy of each machine from finished runs. The plugs are only read, never switched.
+
+## The warning on your phone
+
+The sensor `sensor.evenpeak_battery_warning` is `none`, `too low` or `too late to charge`, and its attribute `message` has the whole sentence. An example automation, with the notify action of your own phone:
+
+```yaml
+triggers:
+  - trigger: state
+    entity_id: sensor.evenpeak_battery_warning
+    to: "too late to charge"
+actions:
+  - action: notify.mobile_app_your_phone
+    data:
+      message: "{{ state_attr('sensor.evenpeak_battery_warning', 'message') }}"
+```
+
+If you installed the program before 0.10.0, look up the exact name of the sensor on the device page.

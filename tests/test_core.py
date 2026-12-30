@@ -1,6 +1,7 @@
 """Planner rules, checked without Home Assistant."""
 import ast
 import json
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -16,7 +17,9 @@ from custom_components.battery_planner.core.laundry import Hour, advise, words
 from custom_components.battery_planner.core.machines import Machine, find_runs, guess
 from custom_components.battery_planner.core.planner import SLOT, Slot, make_plan
 from custom_components.battery_planner.core.settings import Settings
+from custom_components.battery_planner.core.shortage import sentence, shortage
 from custom_components.battery_planner.core.show import Quarters, heat
+from custom_components.battery_planner.core.sudden import Sudden
 from custom_components.battery_planner.core.prices import compile_lists, from_old
 from custom_components.battery_planner.core.tariff import energy, export_price, grid_limit, price
 
@@ -548,3 +551,59 @@ def test_announced_power_is_not_counted_twice():
     assert h.surprise(now, [1000.0] * 40)[0][0] > 2500
     assert h.surprise(now, [1000.0] * 40, planned=2500)[0][0] == pytest.approx(1000)
     assert h.surprise(now, [1000.0] * 40, planned=6000)[0][0] == pytest.approx(1000)  # announced more than it takes
+
+
+def _minutes(values, start="2027-01-13T17:00:00+01:00"):
+    """Feeds one value a minute. Returns the watcher and the minutes in which it saw something."""
+    s, t = Sudden(), datetime.fromisoformat(start)
+    return s, [i for i, w in enumerate(values) if s.add(t + timedelta(minutes=i), w)]
+
+
+def test_a_sudden_change_is_seen_with_the_second_reading():
+    s, seen = _minutes([800] * 10 + [4000] * 6)
+    assert seen == [11] and s.present()[1] == 4000
+    s, seen = _minutes([800] * 10 + [4000] * 40)
+    assert seen == [11] and s.present() is None  # after half an hour it is the normal level
+    assert _minutes([800] * 10 + [4000] * 25 + [900] * 5)[1] == [11, 36]  # switched off
+    assert _minutes([800] * 10 + [4000] + [800] * 10)[1] == []  # one single high value
+    assert _minutes([800, 1200, 2000, 1500, 2200, 1000, 900] * 4)[1] == []
+
+
+def test_a_stove_that_goes_on_and_off_does_not_start_a_plan_each_time():
+    s, seen = _minutes([800] * 20 + ([3400] * 4 + [900] * 4) * 6)
+    assert seen[0] == 21 and len(seen) <= 5
+    assert s.present() is None  # so the average of the last half hour counts
+
+
+def test_after_a_gap_nothing_is_compared():
+    s, t = Sudden(), datetime.fromisoformat("2027-01-13T17:00:00+01:00")
+    for i in range(5):
+        s.add(t + timedelta(minutes=i), 800)
+    assert not s.add(t + timedelta(minutes=40), 5000) and not s.add(t + timedelta(minutes=41), 5000)
+
+
+def test_warning_when_the_battery_is_too_low_for_the_expensive_hours():
+    def check(clock, soc, load, limit=5000):
+        s = replace(S, limit_weekday_w=limit, limit_weekend_w=limit)
+        now = datetime.fromisoformat(f"2027-01-13T{clock}:00+01:00")
+        day = slots(now.replace(minute=now.minute // 15 * 15), 96, load)
+        return shortage(soc, day, make_plan(soc, day, s, {"2027-01": {1: limit, 2: limit}}), s, now)
+
+    late = check("17:05", 38, 3000)
+    assert late["late"] and late["at"][11:16] == "18:00" and late["until"][11:16] == "21:00"
+    assert late["reached"] <= late["best"] < 60 < late["needed"]
+    assert "not enough time" in sentence(late, True) and "switch something big off" in sentence(late, True)
+    assert "not your real battery" in sentence(late, False)
+    assert check("17:05", 95, 1500) is None  # full enough
+    assert check("10:00", 38, 1000) is None  # time enough
+    assert check("18:30", 38, 3000) is None  # the expensive hours are running, and the next ones are far away
+    # The last minutes of a quarter hour count: less time, less energy
+    assert check("17:14", 38, 3000)["best"] <= check("17:01", 38, 3000)["best"]
+
+
+def test_warning_says_when_more_charging_would_not_pay():
+    s, now = replace(S, limit_weekday_w=5000), datetime.fromisoformat("2027-01-13T16:00:00+01:00")
+    day = slots(now, 96, 2000)
+    plan = make_plan(50, day, s, {"2027-01": {1: 3400, 2: 3400}})
+    x = shortage(50, day, [replace(p, soc=50) for p in plan], s, now)
+    assert not x["late"] and "network power charge" in sentence(x, False)
