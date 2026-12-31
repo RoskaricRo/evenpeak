@@ -49,7 +49,7 @@ Other important settings, for example Work Mode, Time of Use, the times of the p
 
 ## Watchdog
 
-When Home Assistant stops while the battery is charging from the grid, nobody would stop the charging. The watchdog does. It is in the proxy [pysolarmanproxy-write](https://github.com/RoskaricRo/pysolarmanproxy-write) 1.2.0 or newer, because it must work when Evenpeak does not. Run the proxy on another machine than Home Assistant.
+When Home Assistant stops while the battery is charging from the grid, nobody would stop the charging. The watchdog does. It is in the proxy [Evengate](https://github.com/RoskaricRo/evengate) 1.2.0 or newer, because it must work when Evenpeak does not. Run the proxy on another machine than Home Assistant.
 
 - Evenpeak tells the proxy each minute that it is alive, but only while it really controls: not in `observe` or `rehearse`, not when it is paused, and not when there was no new plan for 20 minutes.
 - When the proxy hears nothing for 15 minutes, it writes: grid charging off, the lower of your two grid limits, and the reserve level.
@@ -83,4 +83,4 @@ The first file has the settings of the day when you installed this version. If a
 
 In `control` there is nothing left to compare with, so the simulated comparison stops. The columns that say Copilot then show what is set in the inverter.
 
-If a read-only proxy stands before your inverter (see [testing](copilot-and-testing.md)), it refuses every write, and Evenpeak pauses. [pysolarmanproxy-write](https://github.com/RoskaricRo/pysolarmanproxy-write) can let through only the registers that Evenpeak needs.
+If a read-only proxy stands before your inverter (see [testing](copilot-and-testing.md)), it refuses every write, and Evenpeak pauses. [Evengate](https://github.com/RoskaricRo/evengate) can let through only the registers that Evenpeak needs.

@@ -45,7 +45,7 @@ SECTIONS = {
     "solar": "One line for each roof side. Direction is a compass direction: 90 east, 180 south, 270 west.",
     "weather": "Needs internet. Without it the plan still works.",
     "washing": "For the page with the traffic light.",
-    "connection": "Only for the proxy pysolarmanproxy-write. Leave it empty when you do not have it.",
+    "connection": "Only for the proxy Evengate. Leave it empty when you do not have it.",
 }
 FIELDS = (
     Field("mode", "mode", "mode", "mode", "observe", "observe: only read, plan and compare. rehearse: also log what would be written. control: write to the inverter"),

@@ -18,7 +18,7 @@ URL = "http://192.0.2.20:1504"
 
 
 class Proxy:
-    """Answers like the status page of pysolarmanproxy-write 1.2."""
+    """Answers like the status page of Evengate 1.2."""
 
     def __init__(self, mock) -> None:
         self.dog = {"state": "idle", "minutes": 15, "acted": 0, "ready": True, "remembers": True}

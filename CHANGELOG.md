@@ -1,5 +1,9 @@
 # Changes
 
+## 0.15.3
+
+- The proxy with the write door has a new name: [Evengate](https://github.com/RoskaricRo/evengate), before `pysolarmanproxy-write`. Only texts and links changed.
+
 ## 0.15.2
 
 - The rain in the picture looks like rain: many short, thin, half-transparent drops, with small rings where they reach the ground. Light rain has fewer drops than heavy rain.
@@ -10,7 +14,7 @@
 
 ## 0.15.0
 
-- **Watchdog.** With `mode: control`, Evenpeak tells [pysolarmanproxy-write](https://github.com/RoskaricRo/pysolarmanproxy-write) 1.2.0 each minute that it is alive. When nothing comes for 15 minutes, the proxy writes safe settings: grid charging off, your grid limit, the reserve level. Afterwards Evenpeak says what happened and waits for "Resume control".
+- **Watchdog.** With `mode: control`, Evenpeak tells [Evengate](https://github.com/RoskaricRo/evengate) 1.2.0 each minute that it is alive. When nothing comes for 15 minutes, the proxy writes safe settings: grid charging off, your grid limit, the reserve level. Afterwards Evenpeak says what happened and waits for "Resume control".
 - **Saved inverter settings.** All settings of the inverter are saved in a file at the first run, and again just before Evenpeak takes control. Without that second file it writes nothing.
 - **Put everything back**, on Energy view: compares the inverter with a saved file. With `mode: control` a button writes the settings back that Evenpeak may change, and stops control. The other differences are listed, to change by hand.
 - The plan said "Bad weather is coming" for every charge before a weather warning, also when that energy is used again before the warning starts. Now only the energy that is kept for the warning has this reason. The plan itself is the same.
@@ -28,7 +32,7 @@
 - Energy view has a new part, "Connection to the inverter": gaps in the readings and failed writes, today and in total. The sensors "Lost readings" and "Failed writes" have the same numbers for graphs.
 - A notification comes only for big problems: no readings for 20 minutes, or many errors in one hour. It goes away when the problem is over.
 - With `mode: control`: a notification when somebody else changes an important setting that Evenpeak does not write itself, for example Work Mode or Time of Use.
-- With [pysolarmanproxy-write](https://github.com/RoskaricRo/pysolarmanproxy-write) 1.1.0 or newer: its exact numbers of read errors, write errors and refused writes. Set the address in Configure > Connection.
+- With [Evengate](https://github.com/RoskaricRo/evengate) 1.1.0 or newer: its exact numbers of read errors, write errors and refused writes. Set the address in Configure > Connection.
 
 ## 0.12.0
 

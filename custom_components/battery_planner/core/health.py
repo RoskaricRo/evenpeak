@@ -1,7 +1,7 @@
 """Counts problems on the way to the inverter, and says which of them are worth a notification.
 
 Evenpeak sees only that readings stay away and that its own writes fail. The exact Modbus errors come from the
-proxy pysolarmanproxy-write, when its status page is set.
+proxy Evengate, when its status page is set.
 """
 from __future__ import annotations
 

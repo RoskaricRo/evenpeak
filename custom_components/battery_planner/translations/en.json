@@ -129,7 +129,7 @@
       },
       "connection": {
         "title": "Connection",
-        "description": "Only for the proxy pysolarmanproxy-write. It gives the exact numbers of Modbus errors. Leave it empty when you do not have it.",
+        "description": "Only for the proxy Evengate. It gives the exact numbers of Modbus errors. Leave it empty when you do not have it.",
         "data": {
           "proxy_status": "Address and status port of the proxy, for example 192.0.2.20:1504"
         }

@@ -21,7 +21,7 @@ from .core import report
 from .core.prices import choose, compile_lists, normal
 from .settings_file import async_load, async_present, backup, path_of, write
 
-VERSION = "0.15.2"
+VERSION = "0.15.3"
 PANEL_JS = "/battery_planner_static/panel.js"
 SHOW = f"/battery_planner_static/show-{VERSION}"  # the version is in the address, so no old file stays in a browser
 

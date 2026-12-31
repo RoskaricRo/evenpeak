@@ -156,7 +156,7 @@ class Show extends HTMLElement {
     this.$("ch").replaceChildren(line(["", "Today", "Total", "Last"], "th"), ...rows.map(([name, key, more = ""]) => line([name, Math.round(a[key]) + more, Math.round(all[key]), t(h.last[key]) || "never"], "td")));
     const begun = h.since ? `Counted since ${dayName(h.since.slice(0, 10), { day: "numeric", month: "long" })}. ` : "";
     this.$("cs").textContent = begun + (h.mode === "control" ? "" : "Evenpeak does not write to the inverter in this working mode, so there can be no failed writes. ")
-      + (h.proxy == null ? "Single Modbus errors can be counted only by the proxy pysolarmanproxy-write." : h.proxy ? "" : "The proxy does not answer now, so its numbers can be old. ")
+      + (h.proxy == null ? "Single Modbus errors can be counted only by the proxy Evengate." : h.proxy ? "" : "The proxy does not answer now, so its numbers can be old. ")
       + (h.watchdog ? ` ${h.watchdog}` : "");
   }
 

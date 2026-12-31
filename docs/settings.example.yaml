@@ -92,6 +92,6 @@ washing:
   highest_power: 2000  # W, while it heats
   energy_kwh: 2
 
-# Only for the proxy pysolarmanproxy-write. Leave it empty when you do not have it.
+# Only for the proxy Evengate. Leave it empty when you do not have it.
 connection:
   proxy_status: ""  # address and PROXY_STATUS_PORT of the proxy, for example 192.0.2.20:1504. It gives the exact numbers of Modbus errors
