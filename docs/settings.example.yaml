@@ -95,3 +95,7 @@ washing:
 # Only for the proxy Evengate. Leave it empty when you do not have it.
 connection:
   proxy_status: ""  # address and PROXY_STATUS_PORT of the proxy, for example 192.0.2.20:1504. It gives the exact numbers of Modbus errors
+
+# Notifications about problems always come. This is only for the others.
+notifications:
+  after_update: false  # after an update of Evenpeak, a notification that the browser page must be loaded again

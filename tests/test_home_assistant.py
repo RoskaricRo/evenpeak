@@ -220,7 +220,7 @@ async def test_options(hass, aioclient_mock, entry):
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
-async def test_after_an_update_it_asks_to_reload_the_browser(hass, aioclient_mock, entry, hass_storage):
+async def test_after_an_update_it_asks_to_reload_the_browser_only_when_wanted(hass, aioclient_mock, entry, hass_storage, tmp_path):
     from homeassistant.components.persistent_notification import _async_get_or_create_notifications as notes
 
     assert await hass.config_entries.async_setup(entry.entry_id)
@@ -228,6 +228,20 @@ async def test_after_an_update_it_asks_to_reload_the_browser(hass, aioclient_moc
     assert "battery_planner_updated" not in notes(hass)  # a new installation has nothing old
     assert await hass.config_entries.async_unload(entry.entry_id)
     version = hass_storage[DOMAIN]["data"].pop("version")  # as saved by 0.10.0
+    file = tmp_path / DOMAIN / "settings.yaml"
+    text = file.read_text()
+    assert "  after_update: false" in text
+    file.write_text(text[: text.index("# Notifications about problems")])  # as written by an older version
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert "battery_planner_updated" not in notes(hass) and hass.data[DOMAIN].config["tell_update"] is False
+    menu = await hass.config_entries.options.async_init(entry.entry_id)
+    await hass.config_entries.options.async_configure(menu["flow_id"], {"next_step_id": "notifications"})
+    done = await hass.config_entries.options.async_configure(menu["flow_id"], {"tell_update": True})
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert done["type"] == "create_entry" and "  after_update: true" in file.read_text()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    hass_storage[DOMAIN]["data"].pop("version")
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done(wait_background_tasks=True)
     assert version in notes(hass).pop("battery_planner_updated")["title"]

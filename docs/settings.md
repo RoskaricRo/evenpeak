@@ -37,6 +37,7 @@ If you then save on the settings page, your file is kept as `settings-with-mista
   - Easier: Configure > Prices > "Open the price table", the button "Change prices" on Energy view, or "Visit" on the Evenpeak device page. That page has a table, and only administrators can use it.
 - **solar, panels**: 180 is south, 90 east, 270 west. Predbat counts the other way: use 360 minus Predbat's number, and for a minus number leave out the minus.
 - **connection, proxy_status**: only for the proxy [Evengate](https://github.com/RoskaricRo/evengate) with `PROXY_STATUS_PORT`. Enter its address and that port, for example `192.0.2.20:1504`. Evenpeak then shows its numbers of Modbus errors on Energy view. Without it, Evenpeak counts only gaps in the readings and its own failed writes.
+- **notifications, after_update**: `true` gives a notification after each update of Evenpeak, because a browser page that is still open keeps the old texts until you load it again. Notifications about problems always come.
 - **limits, power_is_billed**: `true` when your network charge uses the highest 15 minutes of each time block.
 
 ## Other files in this folder

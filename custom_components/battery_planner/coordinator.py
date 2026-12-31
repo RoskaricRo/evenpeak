@@ -121,7 +121,7 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
 
     async def async_start(self) -> None:
         saved = await self.store.async_load() or {}
-        if saved and saved.get("version") != self.version:  # a browser that is still open keeps the old texts until then
+        if self.config["tell_update"] and saved and saved.get("version") != self.version:  # a browser that is still open keeps the old texts until then
             persistent_notification.async_create(
                 self.hass, "Please reload this page once (Ctrl+F5 on a computer; on a phone close and open the app), so that your "
                 "browser shows the new texts.\n\n[Prices](/battery-prices) · [Battery plan](/battery-planner) · [Energy view](/battery-energy)",

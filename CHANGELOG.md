@@ -1,5 +1,9 @@
 # Changes
 
+## 0.15.4
+
+- The notification after an update is now off. You can turn it on in Configure > Notifications, or with `after_update: true` in the settings file. Notifications about problems stay. Without it, remember to load an open page again after an update.
+
 ## 0.15.3
 
 - The proxy with the write door has a new name: [Evengate](https://github.com/RoskaricRo/evengate), before `pysolarmanproxy-write`. Only texts and links changed.

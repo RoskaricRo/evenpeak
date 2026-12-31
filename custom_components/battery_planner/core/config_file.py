@@ -46,6 +46,7 @@ SECTIONS = {
     "weather": "Needs internet. Without it the plan still works.",
     "washing": "For the page with the traffic light.",
     "connection": "Only for the proxy Evengate. Leave it empty when you do not have it.",
+    "notifications": "Notifications about problems always come. This is only for the others.",
 }
 FIELDS = (
     Field("mode", "mode", "mode", "mode", "observe", "observe: only read, plan and compare. rehearse: also log what would be written. control: write to the inverter"),
@@ -90,6 +91,7 @@ FIELDS = (
     _setting("washing", "highest_power", "laundry_power_w", "W, while it heats", 100, 10000),
     _setting("washing", "energy_kwh", "laundry_kwh", "", 0.1, 20),
     Field("connection", "proxy_status", "proxy_status", "text", "", "address and PROXY_STATUS_PORT of the proxy, for example 192.0.2.20:1504. It gives the exact numbers of Modbus errors"),
+    Field("notifications", "after_update", "tell_update", "yes", False, "after an update of Evenpeak, a notification that the browser page must be loaded again"),
 )
 KNOWN = {(f.section, f.name): f for f in FIELDS}
 CONTROLS = ("copilot_limit", "copilot_soc", "copilot_charge", "copilot_current", "peak_switch", "time_of_use", "grid_switch", "max_charge")
