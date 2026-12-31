@@ -36,6 +36,7 @@ If you then save on the settings page, your file is kept as `settings-with-mista
   - The times go from 00:00 to 24:00 without gaps, in full quarter hours. `import` is what you pay, `export` is what you get.
   - Easier: Configure > Prices > "Open the price table", the button "Change prices" on Energy view, or "Visit" on the Evenpeak device page. That page has a table, and only administrators can use it.
 - **solar, panels**: 180 is south, 90 east, 270 west. Predbat counts the other way: use 360 minus Predbat's number, and for a minus number leave out the minus.
+- **connection, proxy_status**: only for the proxy [pysolarmanproxy-write](https://github.com/RoskaricRo/pysolarmanproxy-write) with `PROXY_STATUS_PORT`. Enter its address and that port, for example `192.0.2.20:1504`. Evenpeak then shows its numbers of Modbus errors on Energy view. Without it, Evenpeak counts only gaps in the readings and its own failed writes.
 - **limits, power_is_billed**: `true` when your network charge uses the highest 15 minutes of each time block.
 
 ## Other files in this folder
@@ -48,4 +49,7 @@ If you then save on the settings page, your file is kept as `settings-with-mista
 | `quick-plans-YYYY-MM.csv` | plans that were made at once after a sudden change of house use |
 | `setting-changes-YYYY-MM.csv` | every setting of the inverter that anybody changed |
 | `forecast-YYYY-MM.csv` | forecast beside real |
+| `checks-YYYY-MM.csv` | "Did it obey?", one line for each quarter hour |
+| `reports/` | files from the button "Something is wrong", and those saved by itself. The newest 20 and 10 are kept |
+| `inverter-settings/` | all settings of the inverter: from the first run, before control, and saved by hand. See [Control mode](control-mode.md#saved-inverter-settings) |
 | `past-hours.csv` | hourly averages that Home Assistant still knows, for tests with your own data |

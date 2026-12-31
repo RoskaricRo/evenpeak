@@ -23,7 +23,10 @@ export function drawFlat(s, n, dark) {
  const top=small?150:60,clouds=Array.from({length:w.clouds||0},(_,i)=>puff((small?.08:.42)*W+(small?.92:.56)*W*((i*.37+.2)%1),top+noise(i,5)*50,(small?20:34)*(.8+noise(i,6)*.5))).join('');
  // Two equal copies above each other move down by one height, so the fall has no visible seam
  const drops=(c,f,t)=>c?[Array.from({length:Math.round(c/(small?6:3))},(_,i)=>[noise(i,7)*W,noise(i,8)*H,i])].map(a=>`<g class="fall" style="--t:${t}s">${[0,-H].map(o=>a.map(([x,y,i])=>f(x,y+o,i)).join('')).join('')}</g>`).join(''):'';
- const wet=night||dark?'#cfe0f2':'#3f647f',weather=drops(w.rain,(x,y)=>`<path d="M${x.toFixed()} ${y.toFixed()}l-3 16" stroke="${wet}" stroke-width="1.6" opacity=".6"/>`,.8)+drops(w.snow||w.hail,(x,y,i)=>`<circle cx="${x.toFixed()}" cy="${y.toFixed()}" r="${1.5+noise(i,9)*2}" fill="#fff"/>`,w.hail?.7:7)
+ const wet=night||dark?'#dcebf6':'#fff',count=Math.round((w.rain||0)/(small?9:4));
+ // Three strengths of thin streaks, each one single path, so that many drops stay light for the browser
+ const rain=count?`<g class="fall" style="--t:.8s" fill="none" stroke="${wet}" stroke-linecap="round">${[.35,.55,.8].map((o,k)=>`<path opacity="${o}" stroke-width="${.7+k*.25}" d="${[0,-H].map(up=>Array.from({length:Math.ceil(count/3)},(_,i)=>{const l=8+k*3+noise(i*3+k,9)*5;return `M${(noise(i*3+k,7)*W).toFixed()} ${(noise(i*3+k,8)*H+up).toFixed()}l${(-l*.1).toFixed(1)} ${l.toFixed(1)}`}).join('')).join('')}"/>`).join('')}</g>`:'';
+ const weather=rain+drops(w.snow||w.hail,(x,y,i)=>`<circle cx="${x.toFixed()}" cy="${y.toFixed()}" r="${1.5+noise(i,9)*2}" fill="#fff"/>`,w.hail?.7:7)
   +(w.fog?[.5,.68,.84].map((y,i)=>`<ellipse cx="${W*(.3+i*.25)}" cy="${H*y}" rx="${W*.5}" ry="34" fill="${night?'#8d97ad':'#fff'}" opacity=".3"/>`).join(''):'')+(w.bolt?`<path d="M${W*.76} ${top+50}l-14 50h16l-20 56" fill="none" stroke="#ffe98a" stroke-width="5" stroke-linejoin="round"/>`:'');
  s.setAttribute('viewBox',`0 0 ${W} ${H}`);
  s.innerHTML=`<defs><linearGradient id="sky" x2="0" y2="1"><stop stop-color="${sky[0]}"/><stop offset=".82" stop-color="${sky[1]}"/></linearGradient>

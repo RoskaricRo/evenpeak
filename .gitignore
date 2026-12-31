@@ -14,3 +14,7 @@ settings-with-mistakes.yaml
 secrets.yaml
 .storage/
 *.db
+/inverter-settings/
+*-first-run.yaml
+*-before-control.yaml
+*-by-hand.yaml

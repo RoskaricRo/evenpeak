@@ -84,6 +84,10 @@ async def test_runs_offline_and_calls_no_service(hass, entry, freezer, hass_clie
     assert power["blocks"][0]["real"] == 5500 and power["blocks"][1]["real_billed"] == 5.5
     assert calls == []
 
+    c.alerts = [{"start": "2026-12-28T18:00:00+00:00", "end": "2026-12-29T08:59:00+00:00", "event": "Severe Wind Warning", "area": "North"}]
+    assert [x["alerts"][0]["when"] for x in (c.show_data(), c.page_data())] == ["from Monday 19:00 to Tuesday 09:59"] * 2
+    c.alerts = []
+
     # The storm button belongs to our own plan only
     await hass.services.async_call("switch", "turn_on", {"entity_id": "switch.evenpeak_storm_plan_only"}, blocking=True)
     assert c.plan[0].alert and c.plan[0].action == "charge"

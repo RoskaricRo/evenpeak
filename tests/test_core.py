@@ -2,7 +2,7 @@
 import ast
 import json
 from dataclasses import replace
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -299,6 +299,16 @@ def test_summer_charges_at_midday_for_the_whole_night():
     assert all(9 <= datetime.fromisoformat(p.start).hour < 16 for p in plan if p.grid_charge)
 
 
+def test_only_energy_that_is_kept_is_for_the_bad_weather():
+    begin = datetime(2027, 1, 14, 21)
+    plan = make_plan(45, slots(datetime(2027, 1, 13, 12), 144, load=2000, alert=lambda t: t >= begin), S)
+    early = [p for p in plan if p.action == "charge" and p.start < "2027-01-13T18"]
+    late = [p for p in plan if p.action == "charge" and "2027-01-14T12" <= p.start < "2027-01-14T21"]
+    assert early and late and min(p.soc for p in plan if p.start < "2027-01-14T12") < max(p.soc for p in early) - 10
+    assert not any("Bad weather" in p.reason for p in early) and all("Cheap now" in p.reason for p in early)
+    assert all("Bad weather is coming" in p.reason for p in late) and late[-1].soc > 90
+
+
 def test_reasons_match_the_battery():
     day = [Slot(datetime(2026, 12, 29, 12) + i * SLOT, 1500, 1540) for i in range(4)]
     assert make_plan(67, day, S)[0].reason == "Solar covers the house"
@@ -311,6 +321,17 @@ def test_storm_is_full_before_and_held():
     plan = make_plan(30, slots(datetime(2026, 12, 28, 21), 96, alert=lambda t: begin <= t < begin + timedelta(hours=10)), S)
     during = [p for p in plan if p.alert]
     assert during and all(p.soc >= 98 for p in during)
+
+
+def test_the_time_of_a_warning_is_local():
+    zone = timezone(timedelta(hours=1))
+    alerts = [{"start": "2027-01-15T18:00:00+00:00", "end": "2027-01-16T08:59:00+00:00", "event": "Wind", "area": "North"}]
+    said = lambda *t: [a["when"] for a in online.shown(alerts, datetime(2027, 1, *t, tzinfo=zone))]
+    assert said(14, 11) == ["from Friday 19:00 to Saturday 09:59"] and said(15, 21) == ["until Saturday 09:59"]
+    assert said(16, 9, 59) == []
+    # The plan compares real times, so it never had this mistake
+    at = [online.alert_at(alerts, datetime(2027, 1, *t, tzinfo=zone)) for t in ((15, 18, 45), (15, 19), (16, 9, 45), (16, 10))]
+    assert at == [False, True, True, False]
 
 
 def test_warning_feed():
@@ -427,8 +448,11 @@ def test_forecast_keeps_the_first_one_and_forgets_other_panels():
 
 
 def test_only_the_writer_can_write():
-    """One single service call, in writer.py. No sockets, no Modbus anywhere, and only GET requests."""
-    calls = []
+    """One single service call, in writer.py. No sockets, no Modbus anywhere, and only GET requests.
+
+    One exception: the message "I am alive" to the watchdog of the proxy.
+    """
+    calls, posts = [], []
     banned_calls = {"call", "post", "put", "patch", "delete", "write_register", "write_registers", "async_set", "connect"}
     banned_modules = {"socket", "requests", "pymodbus", "pysolarmanv5", "subprocess", "telnetlib", "urllib", "http"}
     for path in ROOT.rglob("*.py"):
@@ -437,12 +461,16 @@ def test_only_the_writer_can_write():
                 if node.func.attr == "async_call":
                     calls.append((path.name, ast.unparse(node.func.value)))
                     continue
+                if node.func.attr == "post":
+                    posts.append((path.name, ast.unparse(node.args[0])))
+                    continue
                 assert node.func.attr not in banned_calls, f"{path.name}:{node.lineno}"
             if isinstance(node, ast.Attribute):
                 assert node.attr != "services" or path.name == "writer.py", f"{path.name}:{node.lineno}"
             names = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module or ""] if isinstance(node, ast.ImportFrom) and not node.level else []
             assert not banned_modules & {n.split(".")[0] for n in names}, path.name
     assert calls == [("writer.py", "self.hass.services")]
+    assert posts == [("coordinator.py", "url + '/alive'")]
 
 
 def test_quarters_average_and_fill_from_the_older_data():
@@ -607,3 +635,69 @@ def test_warning_says_when_more_charging_would_not_pay():
     plan = make_plan(50, day, s, {"2027-01": {1: 3400, 2: 3400}})
     x = shortage(50, day, [replace(p, soc=50) for p in plan], s, now)
     assert not x["late"] and "network power charge" in sentence(x, False)
+
+
+def test_lost_readings_are_counted_and_only_a_long_gap_is_major():
+    from custom_components.battery_planner.core.health import Health
+
+    t = datetime.fromisoformat("2027-01-13T12:00:00+01:00")
+    h, m = Health(), lambda i: t + timedelta(minutes=i)
+    for i in range(5):
+        h.reading(m(i), None)  # Home Assistant is starting
+    h.reading(m(5), m(5))
+    h.reading(m(6), None)
+    h.reading(m(7), m(7))
+    assert h.report(m(7), False)["state"] == "ok" and h.report(m(7), False)["today"]["gaps"] == 0
+    for i in range(8, 14):
+        h.reading(m(i), None)
+    x = h.report(m(13), False)
+    assert (x["state"], x["today"]["gaps"], x["today"]["gap_minutes"]) == ("minor", 1, 6) and x["gap_since"] == m(7).isoformat()
+    h.reading(m(14), m(14))
+    assert h.report(m(14), False)["gap_since"] is None and h.report(m(14), False)["state"] == "minor"
+    for i in range(15, 36):
+        h.reading(m(i), m(14))  # the sensors have a value, but an old one
+    assert "since 12:14" in h.major(m(35)) and h.total["gaps"] == 2
+    h = Health(**json.loads(json.dumps(h.as_dict())))
+    tomorrow = m(24 * 60)
+    h.reading(tomorrow, tomorrow)
+    assert h.report(tomorrow, False)["state"] == "ok" and h.report(tomorrow, False)["total"]["gaps"] == 2
+
+
+def test_never_a_reading_after_a_start_is_a_gap_too():
+    from custom_components.battery_planner.core.health import Health
+
+    h, t = Health(), datetime.fromisoformat("2027-01-13T12:00:00+01:00")
+    for i in range(25):
+        h.reading(t + timedelta(minutes=i), None)
+    assert h.major(t + timedelta(minutes=25)) and h.total["gaps"] == 1
+
+
+def test_counters_of_the_proxy():
+    from custom_components.battery_planner.core.health import Health
+
+    h, t = Health(), datetime.fromisoformat("2027-01-13T12:00:00+01:00")
+    status = {"started": 100, "failed_tries": 9, "read_errors": 4, "write_errors": 0, "writes_refused": 1}
+    h.from_proxy(t, status)
+    assert not h.total and h.report(t, True)["proxy"] is True  # what was before has no known day
+    h.from_proxy(t, {**status, "read_errors": 6, "failed_tries": 15})
+    assert h.today == {"proxy_read_errors": 2, "proxy_failed_tries": 6} and not h.major(t)
+    h.from_proxy(t, {**status, "started": 200, "read_errors": 3, "failed_tries": 0, "writes_refused": 0})  # the proxy started again
+    assert h.total["proxy_read_errors"] == 5
+    for bad in (None, {}, [], {"started": "x"}):
+        h.from_proxy(t, bad)
+        assert h.report(t, True)["proxy"] is False
+    h.from_proxy(t, {"started": 200, "read_errors": 3, "failed_tries": 0, "writes_refused": 0, "write_errors": 3})
+    assert "3 write errors" in h.major(t) and not h.major(t + timedelta(hours=1))
+    assert h.report(t, False)["proxy"] is None
+
+
+def test_which_settings_matter_when_somebody_else_changes_them():
+    from custom_components.battery_planner.core.changes import important
+
+    for name, new, matters in (
+        ("Grid Peak shaving", "off", True), ("Grid Peak shaving", "3600", False), ("Battery Grid Charging", "off", True),
+        ("Battery Grid Charging Current", "5", False), ("Program 1-6 SOC", "50", False), ("Program 1-6 Charging", "Grid", False),
+        ("Program 2 Time", "05:00", True), ("Time of Use", "Disabled", True), ("Work Mode", "Zero Export", True),
+        ("Battery Max Charging Current", "1", True), ("Export Surplus", "on", True), ("Generator Charging", "on", False), ("Beep", "on", False),
+    ):
+        assert important({"setting": name, "new": new}) is matters, name

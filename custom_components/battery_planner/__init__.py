@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from aiohttp import web
 from homeassistant.components.frontend import async_remove_panel
 from homeassistant.components.http import HomeAssistantView, StaticPathConfig
 from homeassistant.components.panel_custom import async_register_panel
@@ -16,10 +17,11 @@ from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN, PLATFORMS
 from .coordinator import PlannerCoordinator
+from .core import report
 from .core.prices import choose, compile_lists, normal
 from .settings_file import async_load, async_present, backup, path_of, write
 
-VERSION = "0.12.0"
+VERSION = "0.15.2"
 PANEL_JS = "/battery_planner_static/panel.js"
 SHOW = f"/battery_planner_static/show-{VERSION}"  # the version is in the address, so no old file stays in a browser
 
@@ -90,6 +92,87 @@ class OwnView(DataView):
         return self.json(coordinator.own_data())
 
 
+class ReportsView(DataView):
+    """The button "Something is wrong". It only saves a file. Everyone who can log in may press it."""
+
+    url = "/api/battery_planner/reports"
+    name = "api:battery_planner:reports"
+
+    async def post(self, request):
+        coordinator = self.hass.data.get(DOMAIN)
+        if coordinator is None:
+            return self.json_message("Evenpeak is not running", 503)
+        try:
+            words = str((await request.json()).get("words", ""))
+        except (ValueError, AttributeError):
+            words = ""
+        try:
+            return self.json({"wrong": "", "name": await coordinator.async_report(words=words)})
+        except OSError as err:
+            return self.json({"wrong": f"The report was not saved: {err}"})
+
+    async def get(self, request):
+        coordinator = self.hass.data.get(DOMAIN)
+        if coordinator is None:
+            return self.json_message("Evenpeak is not running", 503)
+        return self.json({"reports": coordinator.reports})
+
+
+class ReportView(DataView):
+    """One saved report. It shows when somebody was at home, so only administrators get it."""
+
+    url = "/api/battery_planner/reports/{file}"
+    name = "api:battery_planner:report"
+
+    async def get(self, request, file):
+        coordinator = self.hass.data.get(DOMAIN)
+        if coordinator is None:
+            return self.json_message("Evenpeak is not running", 503)
+        if not request["hass_user"].is_admin:
+            return self.json_message("Only for administrators", 403)
+        if not report.NAME.fullmatch(file):  # nothing else in the folder, and no other folder
+            return self.json_message("No such report", 404)
+        try:
+            body = await self.hass.async_add_executor_job((coordinator.folder / report.FOLDER / file).read_bytes)
+        except OSError:
+            return self.json_message("No such report", 404)
+        return web.Response(body=body, content_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{file}"'})
+
+
+class SavedView(DataView):
+    """All settings of the inverter in files: compare, save now, and put back. Putting back works only with mode: control."""
+
+    url = "/api/battery_planner/saved"
+    name = "api:battery_planner:saved"
+
+    def _wrong(self, request):
+        if self.hass.data.get(DOMAIN) is None:
+            return self.json_message("Evenpeak is not running", 503)
+        return None if request["hass_user"].is_admin else self.json_message("Only for administrators", 403)
+
+    async def get(self, request):
+        if wrong := self._wrong(request):
+            return wrong
+        try:
+            return self.json({"wrong": "", **await self.hass.data[DOMAIN].saved_data(request.query.get("file", ""))})
+        except ValueError as err:
+            return self.json({"wrong": str(err)})
+
+    async def post(self, request):
+        if wrong := self._wrong(request):
+            return wrong
+        coordinator = self.hass.data[DOMAIN]
+        try:
+            asked = await request.json()
+            if asked.get("save") is True:
+                return self.json({"wrong": "", "file": await coordinator.async_save_settings()})
+            if asked.get("put_back"):
+                return self.json({"wrong": "", "failed": await coordinator.async_put_back(str(asked["put_back"]))})
+            return self.json({"wrong": "Nothing was asked"})
+        except (ValueError, AttributeError, OSError) as err:
+            return self.json({"wrong": str(err)})
+
+
 class PricesView(DataView):
     """The price lists, for the page Prices. Saving writes settings.yaml; nothing here reaches the inverter."""
 
@@ -147,6 +230,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.http.register_view(LaundryView(hass))
         hass.http.register_view(PricesView(hass))
         hass.http.register_view(OwnView(hass))
+        hass.http.register_view(ReportsView(hass))
+        hass.http.register_view(SavedView(hass))
+        hass.http.register_view(ReportView(hass))
         await hass.http.async_register_static_paths(
             [
                 StaticPathConfig(PANEL_JS, str(Path(__file__).parent / "panel.js"), False),

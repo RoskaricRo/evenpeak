@@ -13,7 +13,7 @@ Four settings, at most once in a quarter hour, and only when a value is differen
 | Program 1 to 6 Charging | charging from the grid | Disabled or Grid |
 | Battery Grid Charging Current | how fast the grid charges | 1 A to `highest_grid_charge_current` |
 
-All six time programs get the same value, so their times do not matter. Writing goes through Solarman's own entities; Evenpeak has no Modbus connection. The fast work is done by the inverter: it holds the grid limit by itself, second by second. If Home Assistant stops, the inverter goes on with the last settings.
+All six time programs get the same value, so their times do not matter. Writing goes through Solarman's own entities; Evenpeak has no Modbus connection. The fast work is done by the inverter: it holds the grid limit by itself, second by second. If Home Assistant stops, the inverter goes on with the last settings, unless you use the [watchdog](#watchdog).
 
 | Plan | Grid charging | Program SOC |
 |---|---|---|
@@ -43,17 +43,44 @@ It pauses, sends a notification, and stays paused, also after a restart, until y
 
 The settings that are in the inverter then stay. **Stop control, leave safe settings** writes your grid limit, turns grid charging off, sets the lowest level, and then pauses. Press it before you change the mode back to `observe` or start another controller.
 
+Other important settings, for example Work Mode, Time of Use, the times of the programs or Battery Max Charging Current, are never written by Evenpeak. When one of them changes, you get a notification, and Energy view counts it. Less important changes are only listed on the page Battery plan.
+
 `sensor.evenpeak_control` (`sensor.battery_planner_control` if you installed it before 0.10.0) is `observing`, `rehearsing`, `waiting`, `in control` or `paused`. Use it for your own warning.
+
+## Watchdog
+
+When Home Assistant stops while the battery is charging from the grid, nobody would stop the charging. The watchdog does. It is in the proxy [pysolarmanproxy-write](https://github.com/RoskaricRo/pysolarmanproxy-write) 1.2.0 or newer, because it must work when Evenpeak does not. Run the proxy on another machine than Home Assistant.
+
+- Evenpeak tells the proxy each minute that it is alive, but only while it really controls: not in `observe` or `rehearse`, not when it is paused, and not when there was no new plan for 20 minutes.
+- When the proxy hears nothing for 15 minutes, it writes: grid charging off, the lower of your two grid limits, and the reserve level.
+- Afterwards the proxy lets no write pass. When Evenpeak is back, it sends a notification, saves a report, and waits for **Resume control**.
+- A restart of Home Assistant does not start it, if it takes less than 15 minutes.
+
+Set it up with the address in Configure > Connection, for example `192.0.2.20:1504`. The last line of "Connection to the inverter" on Energy view must then say "The watchdog is on". It can't send you a message while Home Assistant is off.
+
+## Saved inverter settings
+
+Evenpeak saves all settings that Solarman shows, with their values, in `/config/battery_planner/inverter-settings`:
+
+- at the first run, in every working mode (`...-first-run.yaml`, kept for ever),
+- just before the first write of `mode: control` (`...-before-control.yaml`). If this file can't be saved, nothing is written,
+- when you press "Save the settings now" (`...-by-hand.yaml`).
+
+A file is never overwritten. The newest 20 are kept, and the first one.
+
+"Saved inverter settings" at the bottom of Energy view compares a file with the inverter. **Put everything back** writes back Grid Peak shaving, the six Program SOC, the six Program Charging and Battery Grid Charging Current, each program with its own value, and stops control. It works only with `mode: control`, because in the other modes Evenpeak never writes. What Evenpeak must not write is listed, and you change it by hand in Solarman or on the inverter. Only administrators see this part.
+
+The first file has the settings of the day when you installed this version. If another controller was active then, they are that controller's settings.
 
 ## Switch it on step by step
 
 1. Run `observe` for one or two weeks and compare on the Battery plan page.
 2. Run `rehearse` for a few days. Read `writes-YYYY-MM.csv`: does each line make sense?
 3. Fill in all eight lines of `inverter:` in the settings. They must be the settings themselves, not sensors.
-4. Write down all present settings of your inverter.
+4. Open "Saved inverter settings" on Energy view, and see that there is a file. Set up the [watchdog](#watchdog).
 5. Stop the other controller, for example Copilot, and check for a day that it changes nothing more.
 6. Set `other_controller_is_off: true` and `mode: control`. Stay there and watch the first changes in the inverter's own display.
 
 In `control` there is nothing left to compare with, so the simulated comparison stops. The columns that say Copilot then show what is set in the inverter.
 
-If a read-only proxy stands before your inverter (see [testing](copilot-and-testing.md)), it refuses every write, and Evenpeak pauses. Such a proxy must first allow function 0x10 for registers 128, 166 to 177 and 191 only. That change is not part of this project.
+If a read-only proxy stands before your inverter (see [testing](copilot-and-testing.md)), it refuses every write, and Evenpeak pauses. [pysolarmanproxy-write](https://github.com/RoskaricRo/pysolarmanproxy-write) can let through only the registers that Evenpeak needs.

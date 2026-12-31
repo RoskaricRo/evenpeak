@@ -45,6 +45,7 @@ SECTIONS = {
     "solar": "One line for each roof side. Direction is a compass direction: 90 east, 180 south, 270 west.",
     "weather": "Needs internet. Without it the plan still works.",
     "washing": "For the page with the traffic light.",
+    "connection": "Only for the proxy pysolarmanproxy-write. Leave it empty when you do not have it.",
 }
 FIELDS = (
     Field("mode", "mode", "mode", "mode", "observe", "observe: only read, plan and compare. rehearse: also log what would be written. control: write to the inverter"),
@@ -88,6 +89,7 @@ FIELDS = (
     _setting("washing", "hours", "laundry_hours", "until a run was measured: length of one run", 0.25, 12),
     _setting("washing", "highest_power", "laundry_power_w", "W, while it heats", 100, 10000),
     _setting("washing", "energy_kwh", "laundry_kwh", "", 0.1, 20),
+    Field("connection", "proxy_status", "proxy_status", "text", "", "address and PROXY_STATUS_PORT of the proxy, for example 192.0.2.20:1504. It gives the exact numbers of Modbus errors"),
 )
 KNOWN = {(f.section, f.name): f for f in FIELDS}
 CONTROLS = ("copilot_limit", "copilot_soc", "copilot_charge", "copilot_current", "peak_switch", "time_of_use", "grid_switch", "max_charge")

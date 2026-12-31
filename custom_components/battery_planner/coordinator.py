@@ -5,13 +5,15 @@ import asyncio
 import csv
 import logging
 import math
+from collections import deque
 from datetime import datetime, timedelta
 from pathlib import Path
 
 from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE
+from homeassistant.const import EVENT_HOMEASSISTANT_FINAL_WRITE, __version__ as HA_VERSION
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_track_time_interval
@@ -25,12 +27,16 @@ from .const import (
     MACHINES, MEASUREMENTS, find_weather,
 )
 from .core import laundry, network, online, own
+from .core import report, saved as saved_files
 from .core.battery import Command, step
-from .core.changes import Changes
+from .core.box import Box
+from .core.changes import Changes, important
 from .core.compare import Peaks, Totals, fair_cost
 from .core.forecast import Forecast, may_be_reduced
+from .core.health import Health
 from .core.history import History, slot_of
 from .core.machines import Machine, guess
+from .core.obey import Situation
 from .core.planner import SLOT, Slot, make_plan, slot_start
 from .core.prices import missing
 from .core.settings import Settings
@@ -38,9 +44,9 @@ from .core.shortage import sentence, shortage
 from .core.show import Quarters, heat
 from .core.sudden import Sudden
 from .core.control import Watch
-from .core.tariff import export_price, grid_limit, price
+from .core.tariff import battery_floor, export_price, grid_limit, price
 from .settings_file import path_of, read
-from .writer import Writer
+from .writer import Refused, Writer
 
 _LOGGER = logging.getLogger(__name__)
 READ_EVERY = timedelta(minutes=1)
@@ -49,6 +55,7 @@ LONGEST_GAP = 300  # seconds; longer gaps are left out for both sides
 KEEP_DAYS = 60
 PAUSE = timedelta(minutes=5)  # between two plans inside a quarter hour, so that a stove does not cause one each minute
 PLAN_SLOTS = 144  # 36 hours
+ONCE = timedelta(hours=1)  # between two reports that are saved by themselves for the same reason
 SETTING_KINDS = ("number", "select", "switch", "time")
 
 
@@ -61,7 +68,7 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
         self.settings = Settings.from_dict(self.config)
         self.store: Store = Store(hass, 1, DOMAIN)
         self.folder = Path(hass.config.path(DOMAIN))
-        self.writer = Writer(hass, config, self.settings, self._append)
+        self.writer = Writer(hass, config, self.settings, self._append, lambda: self.health.add(dt_util.now(), "write_errors"), self._save_before_control)
         self.history = History()
         self.plan: list = []
         self.command: Command | None = None
@@ -75,6 +82,21 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
         self.changes = Changes()  # what Copilot, or a person, changed in the inverter
         self.forecast = Forecast()  # each day's forecast, and what is learned from it
         self.quarters = Quarters()  # for the energy page
+        self.health = Health()  # problems on the way to the inverter
+        self._status = asyncio.Lock()
+        self.watchdog: dict | None = None  # what the watchdog in the proxy says. None: no such proxy
+        self._unheard = ""  # why the watchdog does not listen to us
+        self.saved: list[str] = []  # files with all settings of the inverter
+        self._control_saved = False  # they were saved for this time in control
+        self._saving = asyncio.Lock()
+        self.started = dt_util.now()
+        self.box = Box()  # the last hours, for a report when something is wrong
+        self.plans: deque = deque(maxlen=48)  # one for each quarter hour, as it was then
+        self.reports: list[str] = []
+        self._reporting = asyncio.Lock()
+        self._reported: dict[str, datetime] = {}  # kind of problem: the last report made by itself
+        self._paused = ""
+        self._disobeyed = ""
         self.storm = False
         self.own: list[dict] = []  # extra power and charges that a person added to the plan
         self.alerts: list[dict] = []
@@ -88,6 +110,7 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
         self._quick: datetime | None = None  # the last plan inside a quarter hour
         self.short: dict | None = None  # the battery will be too low for the expensive hours
         self._told = ""
+        self._major = False
         self.trend = 1.0  # house use of the last two days against the days before
         self._quarter = [0.0, 0.0, 0.0]  # seconds, and watt-seconds real and simulated, since the last decision
         self._planned: datetime | None = None
@@ -107,6 +130,7 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
         self.history = History.from_dict(saved.get("history"))
         self.sim_soc = saved.get("sim_soc")
         self.storm = saved.get("storm", False)
+        self.health = Health(**saved.get("health", {}))
         self.alerts = saved.get("alerts", [])
         self.own = own.running(saved.get("own", []), dt_util.utcnow())
         self.solar = saved.get("solar", {})
@@ -119,6 +143,13 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
         self.forecast = Forecast(**saved.get("forecast", {}))
         if self.config["mode"] == "control":  # otherwise an old pause means nothing any more
             self.writer.watch = Watch(**saved.get("control", {}))
+        self._paused = self.writer.watch.paused
+        self._control_saved = self.controls and saved.get("control_saved", False)
+        self.saved = await self.hass.async_add_executor_job(saved_files.names, self.folder)
+        if self.controls and self.config["proxy_status"]:
+            await self._ask_proxy()  # before the first write: did the watchdog act while we were away?
+        self.box = Box(**saved.get("box", {}))
+        self.reports = await self.hass.async_add_executor_job(report.names, self.folder)
         self.quarters = Quarters(**saved.get("quarters", {}))
         self.quarters.seed(self.track, self.history.days, (dt_util.now().date() - timedelta(days=1)).isoformat())
         for name, machine in self.machines.items():
@@ -156,12 +187,12 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
     def _to_save(self) -> dict:
         return {
             "version": self.version, "history": self.history.as_dict(), "sim_soc": self.sim_soc, "storm": self.storm, "alerts": self.alerts,
-            "own": self.own, "solar": self.solar, "fetched": self.fetched, "track": self.track,
+            "own": self.own, "health": self.health.as_dict(), "box": self.box.as_dict(), "solar": self.solar, "fetched": self.fetched, "track": self.track,
             "days": {d: {k: t.as_dict() for k, t in both.items()} for d, both in self.days.items()},
             "peaks": {k: p.as_dict() for k, p in self.peaks.items()}, "peaks_since": self.peaks_since,
             "changes": self.changes.as_dict(), "forecast": self.forecast.as_dict(),
             "quarters": self.quarters.as_dict(),
-            "control": self.writer.watch.as_dict(),
+            "control": self.writer.watch.as_dict(), "control_saved": self._control_saved,
             "machines": {n: {"sensor": m.sensor, "runs": m.runs} for n, m in self.machines.items()},
         }
 
@@ -372,6 +403,274 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
         new = self.changes.check(now, self._inverter_settings(), situation)
         if new:
             await self.hass.async_add_executor_job(self._append, f"setting-changes-{now:%Y-%m}.csv", new)
+        foreign = [c for c in new if important(c)] if self.controls else []
+        if foreign:
+            self.health.add(now, "foreign", len(foreign))
+            lines = "\n".join(f"- {c['setting']}: {c['old']} is now {c['new']} {c['unit']}".rstrip() for c in foreign)
+            persistent_notification.async_create(
+                self.hass, f"Evenpeak did not change this. Another program or a person did:\n\n{lines}\n\nThe plan depends on "
+                "these settings, so please look at the inverter.", "Evenpeak: a setting of the inverter was changed", DOMAIN + "_foreign",
+            )
+            self._report_itself("foreign", "Another program or a person changed an important setting of the inverter")
+
+    def _check_health(self, now: datetime, values: dict) -> None:
+        """Counts lost readings. Only a major problem gives a notification, and it goes away when the problem is over."""
+        states = [self.hass.states.get(self.config[k]) for k in MEASUREMENTS]
+        newest = None if None in values.values() else max(s.last_reported for s in states)
+        self.health.reading(now, newest and dt_util.as_local(newest))
+        if self.config["proxy_status"] and not self._status.locked():
+            self.config_entry.async_create_background_task(self.hass, self._ask_proxy(), "battery_planner_proxy")
+        major = self.health.major(now)
+        if major and not self._major:
+            persistent_notification.async_create(
+                self.hass, f"{major} Look at the connection: the inverter, its data logger, the proxy, and the Solarman integration."
+                "\n\n[Energy view](/battery-energy)", "Evenpeak: problem with the connection to the inverter", DOMAIN + "_connection",
+            )
+            self._report_itself("connection", major)
+        elif not major:
+            persistent_notification.async_dismiss(self.hass, DOMAIN + "_connection")
+        self._major = bool(major)
+
+    def _switches(self) -> str:
+        """Why the four settings can't work in the inverter now. Switches that were not chosen are not known, so nothing is said."""
+        for key, good, name in (
+            ("peak_switch", ("on",), "Grid Peak shaving"), ("grid_switch", ("on",), "Battery Grid Charging"),
+            ("time_of_use", ("Week", "Enabled"), "Time of Use"),
+        ):
+            state = self.hass.states.get(self.config[key]) if self.config[key] else None
+            if state and state.state not in (*good, "unknown", "unavailable"):
+                return f"{name} is not on in the inverter"
+        return ""
+
+    async def _black_box(self, now: datetime, values: dict) -> None:
+        """Keeps this minute, and checks the last quarter hour when it is over: did everything do what it should?"""
+        w = self.writer
+        found = self.box.close(now, Situation(
+            self.controls, w.watch.paused or w.waiting, w.watch.expected,
+            datetime.fromisoformat(w.watch.wrote) if w.watch.wrote else None, self._switches(),
+        ), self.settings)
+        have, _ = w.have()
+        old = bool(self.health.gap)  # values that stay the same because nothing reports any more
+        names = {"soc": "soc", "load_w": "load_power", "solar_w": "pv_power", "grid_w": "grid_power", "battery_w": "battery_power"}
+        self.box.add(now, {
+            **{ours: None if old else values[key] for ours, key in names.items()}, **have,
+            "simulated_soc": self.sim_soc, "max_charge": self._number("max_charge"),
+        })
+        if found:
+            await self.hass.async_add_executor_job(self._append, f"checks-{now:%Y-%m}.csv", [found])
+            self._tell_disobeyed()
+        paused = w.watch.paused
+        if paused and not self._paused and not paused.startswith("Stopped by hand"):
+            self._report_itself("paused", f"Control was paused. {paused}")
+        self._paused = paused
+
+    def _tell_disobeyed(self) -> None:
+        """Only with mode: control. With another controller this is only shown."""
+        what = self.box.disobeyed if self.controls else ""
+        if what and not self._disobeyed:
+            persistent_notification.async_create(
+                self.hass, f"{what}. This is so for half an hour now. The settings are in the inverter, so the reason is in the "
+                "inverter or the battery.\n\n[Energy view](/battery-energy)", "Evenpeak: the battery does not do what is set", DOMAIN + "_obey",
+            )
+            self._report_itself("inverter", what)
+        elif not what and self._disobeyed:
+            persistent_notification.async_dismiss(self.hass, DOMAIN + "_obey")
+        self._disobeyed = what
+
+    def _report_itself(self, kind: str, why: str) -> None:
+        now, last = dt_util.utcnow(), self._reported.get(kind)
+        if last and now - last < ONCE:
+            return
+        self._reported[kind] = now
+        self.config_entry.async_create_background_task(self.hass, self._report_quietly(why), "battery_planner_report")
+
+    async def _report_quietly(self, why: str) -> None:
+        try:
+            await self.async_report("by-itself", why)
+        except Exception:  # noqa: BLE001 - a report must never stop anything else
+            _LOGGER.exception("The report was not saved")
+
+    async def async_report(self, by: str = "by-hand", why: str = "Somebody pressed the button Something is wrong", words: str = "") -> str:
+        """Saves one file with the hours before now, and returns its name."""
+        now, n = dt_util.now(), self.now
+        facts = {
+            "Evenpeak": self.version, "Running since": f"{self.started:%d %B, %H:%M}", "Home Assistant": HA_VERSION, "Mode": self.writer.sentence, "Shown on the pages": self._notes() or "nothing",
+            "Measured": f"battery {n['soc']:.0f} %, house {n['load']:.0f} W, sun {n['pv']:.0f} W, grid {n['grid']:.0f} W, battery {n['battery']:.0f} W (minus is charging)"
+            if n else "no readings", "Plan now": f"{self.plan[0].action}. {self.plan[0].reason}" if self.plan else "none",
+        }
+        if self.watchdog_text():
+            facts["Watchdog"] = self.watchdog_text()
+        minutes = self.box.rows()
+        facts["Minutes in this file"] = f"{len(minutes)}, since {minutes[0]['time'][:16].replace('T', ' ')}" if minutes else "none"
+        columns = ("time", "solar_real_w", "solar_expected_w", "solar_expected_by_the_service_w", "house_real_w", "house_expected_w")
+        tables = {"minutes": minutes, "forecast-and-real": [dict(zip(columns, p)) for p in self.forecast_data()["points"]]}
+        data = {
+            "now": {
+                **{k: v for k, v in self.page_data().items() if k not in ("track", "forecast")}, "health": self.health.report(now, bool(self.config["proxy_status"])),
+                "proxy": self.health.proxy, "control": self.writer.watch.as_dict(), "waiting": self.writer.waiting, "trend": self.trend,
+                "inverter_settings": {name: f"{value} {unit}".strip() for name, value, unit in self._inverter_settings().values()},
+            },
+            "plans": list(self.plans), "home-assistant-log": self._ha_log(),
+        }
+        words = " ".join(str(words).split())[:500]
+        async with self._reporting:
+            name = await self.hass.async_add_executor_job(
+                report.save, self.folder, now, by, why, words, facts, list(self.box.checks), tables, data)
+            self.reports = await self.hass.async_add_executor_job(report.names, self.folder)
+        self.async_set_updated_data(None)
+        return name
+
+    def _ha_log(self) -> list:
+        """Warnings of Evenpeak and Solarman that Home Assistant still has."""
+        try:
+            return [
+                {k: x[k] for k in ("timestamp", "first_occurred", "count", "level", "name", "message", "exception")}
+                for x in self.hass.data["system_log"].records.to_list() if any(w in x["name"] for w in (DOMAIN, "solarman"))
+            ]
+        except Exception as err:  # noqa: BLE001 - its form can change with Home Assistant
+            return [{"not available": str(err)}]
+
+    async def _ask_proxy(self) -> None:
+        """The counters of the proxy. Without an answer everything else goes on."""
+        async with self._status:
+            status = await self._proxy()
+            self.health.from_proxy(dt_util.now(), status)
+            dog = status.get("watchdog") if isinstance(status, dict) else None
+            if status is not None:
+                self.watchdog = dog if isinstance(dog, dict) else None
+            if dog and self.writer.works(dt_util.now()):
+                await self._tell_watchdog({"control": True, **self.safe_settings()})
+            elif dog and dog.get("state") == "watching" and (not self.controls or self.writer.watch.paused):
+                await self._tell_watchdog({"control": False})  # a clean stop. Without it, silence would count
+            self._watchdog_acted()
+
+    async def _proxy(self, message: dict | None = None):
+        """The status page of the proxy, or its answer to a message. None without an answer."""
+        address = self.config["proxy_status"].strip()
+        url = (address if address.startswith(("http://", "https://")) else f"http://{address}").rstrip("/")
+        session = async_get_clientsession(self.hass)
+        try:
+            async with (session.get(url, timeout=5) if message is None else session.post(url + "/alive", json=message, timeout=5)) as answer:
+                if message is None:
+                    answer.raise_for_status()
+                return await answer.json(content_type=None)
+        except Exception as err:  # noqa: BLE001 - without an answer everything else goes on
+            _LOGGER.debug("No answer from the proxy: %s", err)
+            return None
+
+    async def _tell_watchdog(self, message: dict) -> bool:
+        answer = await self._proxy(message)
+        if not isinstance(answer, dict):
+            self._unheard = "It does not answer"
+            return False
+        self._unheard = str(answer.get("error", ""))
+        if isinstance(answer.get("watchdog"), dict):
+            self.watchdog = answer["watchdog"]
+        return not self._unheard
+
+    def safe_settings(self) -> dict:
+        """What the watchdog writes when nothing is heard from here. The lower grid limit, because it can last over a weekend."""
+        s = self.settings
+        return {"safe_limit_w": int(min(s.limit_weekday_w, s.limit_weekend_w)), "safe_level": math.ceil(battery_floor(dt_util.now(), s))}
+
+    def _watchdog_acted(self) -> None:
+        dog = self.watchdog or {}
+        if dog.get("state") not in ("acting", "acted") or not self.controls or self.writer.watch.paused.startswith("Stopped by hand"):
+            return
+        at = dt_util.as_local(dt_util.utc_from_timestamp(dog.get("acted", 0)))
+        self.writer.stop(f"Nothing was heard from Evenpeak for {dog.get('minutes')} minutes, so the watchdog in the proxy began to write safe settings on {at:%d %B at %H:%M}")
+
+    def watchdog_text(self) -> str:
+        """One or two sentences for the energy page."""
+        dog = self.watchdog
+        if not self.controls:
+            return "The watchdog of the proxy starts when Evenpeak is in control." if dog else ""
+        if not dog:
+            return "No watchdog: when Evenpeak stops, the inverter keeps its last settings."
+        state = dog.get("state")
+        if state in ("acting", "acted"):
+            return "The watchdog has written safe settings." if state == "acted" else "The watchdog is writing safe settings."
+        if state != "watching":
+            return f"The watchdog does not watch now. {self._unheard or ('' if dog.get('ready') else 'The write door is closed')}".strip()
+        forgets = "" if dog.get("remembers", True) else " It can't save its file, so a restart of the proxy ends the watch."
+        return f"The watchdog is on: safe settings after {dog.get('minutes')} minutes without Evenpeak.{forgets}"
+
+    # All settings of the inverter in a file --------------------------------------------
+
+    def _all_settings(self) -> tuple[dict[str, tuple[str, str, str]], list[str]]:
+        """Every setting that has a value now, and the names of those that have none."""
+        registry, found, missing = er.async_get(self.hass), {}, []
+        for entity in self.writer.ours():
+            if state := self.hass.states.get(entity):
+                found[entity] = (state.name, state.state, state.attributes.get("unit_of_measurement") or "")
+        found.update(self._inverter_settings())
+        chosen = [registry.async_get(self.config[k]) for k in (*MEASUREMENTS, *COPILOT) if self.config.get(k)]
+        for device in {e.device_id for e in chosen if e and e.device_id}:
+            missing += [e.entity_id for e in er.async_entries_for_device(registry, device) if e.domain in SETTING_KINDS and e.entity_id not in found]
+        missing += [e for e, x in found.items() if x[1] in ("unknown", "unavailable")]
+        return {e: x for e, x in found.items() if e not in missing}, sorted(set(missing))
+
+    async def async_save_settings(self, why: str = "by-hand") -> str:
+        """Saves all settings of the inverter, and returns the name of the file."""
+        settings, missing = self._all_settings()
+        if not settings:
+            raise ValueError("Home Assistant has no settings of the inverter now")
+        async with self._saving:
+            name = await self.hass.async_add_executor_job(saved_files.save, self.folder, dt_util.now(), why, settings, missing)
+            self.saved = await self.hass.async_add_executor_job(saved_files.names, self.folder)
+        return name
+
+    async def _save_first(self, now: datetime) -> None:
+        """Once, at the first run. Waits until Solarman has read everything, but not for ever: some settings never have a value."""
+        if any(n.endswith("first-run.yaml") for n in self.saved):
+            return
+        settings, missing = self._all_settings()
+        if settings and (not missing or now - self.started > timedelta(minutes=30)):
+            try:
+                await self.async_save_settings("first-run")
+            except (OSError, ValueError) as err:
+                _LOGGER.warning("The settings of the inverter were not saved: %s", err)
+
+    async def _save_before_control(self) -> str:
+        """Before the first write. Without the file nothing is written."""
+        if not self._control_saved:
+            try:
+                await self.async_save_settings("before-control")
+            except (OSError, ValueError) as err:
+                return f"The present settings of the inverter could not be saved first ({err})"
+            self._control_saved = True
+        return ""
+
+    async def saved_data(self, name: str = "") -> dict:
+        """For the page: the files, and what is different now from one of them."""
+        name = name or (self.saved[0] if self.saved else "")
+        rows = []
+        if name:
+            kept = await self.hass.async_add_executor_job(saved_files.load, self.folder, name)
+            rows = saved_files.differences(kept, self._all_settings()[0], set(self.writer.ours()))
+        return {"files": self.saved, "file": name, "rows": rows, "controls": self.controls, "state": self.writer.sentence}
+
+    async def async_put_back(self, name: str) -> list[str]:
+        """Writes the saved values of the settings that Evenpeak changes, and stops control. Returns what did not work."""
+        kept = await self.hass.async_add_executor_job(saved_files.load, self.folder, name)
+        if not self.controls:
+            raise ValueError("Only mode: control may write to the inverter")
+        await self._wake_door()
+        try:
+            wrong = await self.writer.restore(dt_util.now(), kept, f"{name[:10]} at {name[11:13]}:{name[13:15]}")
+        except Refused as err:
+            raise ValueError(str(err)) from None
+        self._control_saved = False  # the next time in control gets its own file
+        await self.store.async_save(self._to_save())
+        self.async_set_updated_data(None)
+        return wrong
+
+    async def _wake_door(self) -> None:
+        """After the watchdog has acted, the proxy lets nothing through until a person goes on."""
+        if (self.watchdog or {}).get("state") in ("acting", "acted"):
+            async with self._status:
+                if not await self._tell_watchdog({"resume": True}):
+                    raise ValueError("The proxy does not answer, so its watchdog still blocks every write. Please try again")
 
     async def _changed_file(self) -> bool:
         """Somebody edited the settings file: start again with it."""
@@ -390,6 +689,8 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
         for m in self.machines.values():
             m.sample(dt_util.utcnow(), self._watts(m.sensor))
         values = {k: self._number(k) for k in MEASUREMENTS}
+        self._check_health(now, values)
+        await self._black_box(now, values)
         missing = [self.config[k] for k, v in values.items() if v is None]
         if missing:
             self.problem = "No value from " + ", ".join(missing)
@@ -425,6 +726,7 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
         self.now = {"time": now.isoformat(), "soc": soc, "load": load, "pv": pv, "grid": grid, "battery": battery}
         self.last = now
         await self._check_settings(now)
+        await self._save_first(now)
         if new_slot:
             self._planned = slot_start(now)  # set first, so a slow plan is not started twice
             self._waiting = ""
@@ -529,6 +831,10 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
         self.command = self.plan[0].command()
         self.short = shortage(self.sim_soc, slots, self.plan, s, now, bool(self.short))
         self._tell()
+        if quarter:
+            self.box.plan = self.plan[0]
+            self.plans.append({"made": now.isoformat(timespec="seconds"), "columns": ["start", "action", "level", "grid_w", "house_w", "solar_w"], "slots": [
+                [p.start[:16], p.action, round(p.soc), round(p.grid_w), round(p.load_w), round(p.pv_w)] for p in self.plan[:48]]})
         if self.now and quarter:
             seconds, real, sim = self._quarter
             self._quarter = [0.0, 0.0, 0.0]
@@ -615,6 +921,10 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
         self.async_set_updated_data(None)
 
     async def async_resume_control(self) -> None:
+        try:
+            await self._wake_door()
+        except ValueError as err:
+            raise HomeAssistantError(str(err)) from None
         self.writer.resume()
         await self.async_replan()
         self.async_set_updated_data(None)
@@ -758,13 +1068,26 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
         return {
             "time": now.isoformat(), "now": self.now, "mode": self.writer.sentence,
             "problem": self._notes(), "storm": self.storm, "sun": sun, "weather": self._weather(),
-            "alerts": [a for a in self.alerts if datetime.fromisoformat(a["end"]) > now],
+            "alerts": online.shown(self.alerts, now),
             "limit": grid_limit(now, self.settings), "days": days, "miss": self.forecast.usual_miss(self.history.days),
+            "health": {**self.health.report(now, bool(self.config["proxy_status"])), "mode": self.config["mode"], "watchdog": self.watchdog_text()},
+            "box": self.box_data(now),
             "power": self.power_data(), "blocks": self._block_info(now), "heat": heat(self.history.days, now),
             "compare": {
                 "days": len(week), "hours": sum(d["real"].hours for d in week),
                 **{k: sum(fair_cost(d[k], self.settings) for d in week) for k in ("real", "sim")},
             },
+        }
+
+    def box_data(self, now: datetime) -> dict:
+        """For the energy page: the checks of the last 24 hours, and the saved reports."""
+        first = (now - timedelta(hours=24)).timestamp()
+        return {
+            "checks": [
+                [c["time"], c["where"], c["what"], c["inverter"] != "not checked"] for c in self.box.checks
+                if datetime.fromisoformat(c["time"]).timestamp() >= first
+            ],
+            "reports": self.reports[:5], "controls": self.controls,
         }
 
     def laundry_data(self) -> dict:
@@ -816,7 +1139,7 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
         return {
             "subtitle": self.writer.sentence, "now": self.now, "sim_soc": self.sim_soc,
             "problem": self._notes(), "storm": self.storm,
-            "alerts": self.alerts, "fetched": self.fetched, "copilot": self._copilot(),
+            "alerts": online.shown(self.alerts, dt_util.now()), "fetched": self.fetched, "copilot": self._copilot(),
             "plan": [p.as_dict() for p in self.plan], "days": days, "track": self.track, "own": self.own_data(),
             "power": self.power_data(),
             "forecast": self.forecast_data(),

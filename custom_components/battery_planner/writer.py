@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from homeassistant.components import persistent_notification
 from homeassistant.core import HomeAssistant
@@ -19,6 +19,7 @@ _LOGGER = logging.getLogger(__name__)
 SERVICES = {"limit": ("number", "set_value", "value"), "level": ("number", "set_value", "value"),
             "current": ("number", "set_value", "value"), "charging": ("select", "select_option", "option")}
 ANSWER = 60  # seconds for one write
+WORKS = timedelta(minutes=20)  # a plan comes at least every quarter hour; without one, control does not work any more
 
 
 class Refused(Exception):
@@ -26,8 +27,11 @@ class Refused(Exception):
 
 
 class Writer:
-    def __init__(self, hass: HomeAssistant, config: dict, settings: Settings, log) -> None:
+    def __init__(self, hass: HomeAssistant, config: dict, settings: Settings, log, failed=lambda: None, before=None) -> None:
         self.hass, self.config, self.settings, self.log = hass, config, settings, log
+        self.failed = failed  # is told about each write that did not work
+        self.before = before  # is waited for before a write; returns why nothing may be written yet
+        self.ran: datetime | None = None  # the last time the inverter was brought to the plan
         self.mode = config["mode"]
         self.watch = Watch()
         self.waiting = ""  # why nothing is written now; it goes away by itself
@@ -111,7 +115,60 @@ class Writer:
                 return
             if self._check(now):
                 return
-            await self._write(now, steps(have, wanted(plan, soc, _whole(have), self.settings)), plan.reason)
+            todo = steps(have, wanted(plan, soc, _whole(have), self.settings))
+            if todo and self.before and (why := await self.before()):
+                self.waiting = why
+                return
+            await self._write(now, todo, plan.reason)
+            if not self.watch.paused:
+                self.ran = now
+
+    def works(self, now: datetime) -> bool:
+        """Really in control: the watchdog of the proxy hears "I am alive" only then. Not when Home Assistant runs but no plan comes."""
+        return self.mode == "control" and not self.watch.paused and self.ran is not None and now - self.ran < WORKS
+
+    def stop(self, why: str) -> None:
+        """Something outside says that Evenpeak must not go on by itself."""
+        if self.mode == "control" and self.watch.paused != why:
+            self.watch.paused = why
+            self._tell()
+
+    def ours(self) -> dict[str, str]:
+        """The entities that may be written, and which of the four settings each one is."""
+        return {entity: key for key in NAMES for entity in self._ids(key) if entity}
+
+    async def restore(self, now: datetime, saved: dict[str, tuple[str, str, str]], when: str) -> list[str]:
+        """Puts the settings back that Evenpeak changes, each one as it was, and stops control. Returns what did not work."""
+        if self.mode != "control" or not self.config["other_off"]:
+            raise Refused("Only mode: control may write to the inverter")
+        async with self._busy:
+            self.watch.paused = f"Stopped by hand. The settings saved on {when} are being put back"
+            keys, todo, wrong = self.ours(), [], []
+            for entity, (name, value, _) in saved.items():
+                if (key := keys.get(entity)) is None:
+                    continue
+                try:
+                    todo.append((key, entity, name, value if key == "charging" else round(float(value))))
+                except ValueError:
+                    wrong.append(f"{name}: {value} is not a number")
+            # Charging from the grid stops first and starts last
+            todo.sort(key=lambda x: {"limit": 1, "current": 2, "level": 3}.get(x[0], 4 if x[3] == CHARGE else 0))
+            for key, entity, name, value in todo:
+                old = self._state(entity)
+                if old is not None and (old == value if key == "charging" else round(float(old)) == value):
+                    continue
+                self.watch.allow(now, 1)  # only counted
+                result = "put back"
+                try:
+                    await self._set(key, entity, value)
+                except Exception as err:  # noqa: BLE001 - the others are still tried
+                    wrong.append(f"{name}: {str(err) or type(err).__name__}")
+                    self.failed()
+                    result = "failed"
+                await self.hass.async_add_executor_job(self.log, f"writes-{now:%Y-%m}.csv", [{
+                    "time": now.isoformat(timespec="seconds"), "setting": name, "old": old, "new": value, "reason": f"Settings of {when}", "result": result}])
+            self.watch.paused = f"Stopped by hand. The settings saved on {when} were put back" + (f", but not: {'; '.join(wrong)}" if wrong else "")
+            return wrong
 
     def check(self, now: datetime) -> None:
         """Every minute with mode: control. Stops when somebody else changes what we wrote."""
@@ -138,6 +195,7 @@ class Writer:
                     await self._set(key, entity, new)
             except Exception as err:  # noqa: BLE001 - whatever went wrong, stop and tell
                 self.watch.paused = f"{NAMES[key]} could not be written ({str(err) or type(err).__name__})"
+                self.failed()
                 await self._note(now, [(key, old, new)], reason, "failed")
                 self._tell()
                 return

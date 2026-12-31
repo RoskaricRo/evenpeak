@@ -285,3 +285,74 @@ async def test_control_on_the_settings_page_needs_everything(hass, entry, invert
     await hass.async_block_till_done(wait_background_tasks=True)
     assert done["type"] == "create_entry" and hass.data[DOMAIN].writer.mode == "control"
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_problems_are_counted_and_only_big_ones_give_a_notification(hass, entry, inverter, freezer, tmp_path, aioclient_mock, hass_client):  # noqa: F811
+    from homeassistant.components.persistent_notification import _async_get_or_create_notifications as notes
+
+    status = {"started": 5, "failed_tries": 0, "read_errors": 0, "write_errors": 0, "writes_refused": 0}
+    aioclient_mock.get("http://192.0.2.20:1504", json=status)
+    settings(tmp_path, proxy_status="192.0.2.20:1504")
+    c = await start(hass, entry)
+    await minutes(hass, freezer, 3)
+    data = lambda: c.show_data()["health"]
+    assert data()["state"] == "ok" and data()["proxy"] is True
+    aioclient_mock.clear_requests()
+    aioclient_mock.get("http://192.0.2.20:1504", json={**status, "read_errors": 2})
+    await minutes(hass, freezer, 1)
+    assert data()["state"] == "minor" and hass.states.get("sensor.evenpeak_proxy_read_errors").state == "2"
+    assert "battery_planner_connection" not in notes(hass)
+
+    aioclient_mock.clear_requests()  # the proxy is gone: nothing else stops
+    aioclient_mock.get("http://192.0.2.20:1504", exc=TimeoutError())
+    old = hass.states.get(GUESSES["soc"])
+    hass.states.async_set(GUESSES["soc"], "unavailable")
+    for i in range(22):
+        freezer.tick(timedelta(minutes=1))
+        async_fire_time_changed(hass, dt_util.utcnow())
+        await hass.async_block_till_done(wait_background_tasks=True)
+        if i == 10:
+            assert data()["today"]["gaps"] == 1 and "battery_planner_connection" not in notes(hass)
+    assert data()["state"] == "major" and data()["proxy"] is False
+    assert "no readings from the inverter" in notes(hass)["battery_planner_connection"]["message"]
+    hass.states.async_set(GUESSES["soc"], old.state, old.attributes)
+    await minutes(hass, freezer, 1)
+    assert "battery_planner_connection" not in notes(hass)  # it goes away by itself
+    lost = hass.states.get("sensor.evenpeak_lost_readings")
+    assert lost.state == "1" and lost.attributes["today"] == 1 and lost.attributes["minutes_today"] >= 20
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_a_failed_write_is_counted(hass, entry, inverter, freezer, tmp_path):  # noqa: F811
+    settings(tmp_path)
+    inverter.refuse = "program_3_soc"
+    c = await start(hass, entry)
+    await c.async_set_storm(True)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    await minutes(hass, freezer, 1)
+    assert "could not be written" in c.writer.watch.paused
+    assert c.health.total["write_errors"] == 1 and hass.states.get("sensor.evenpeak_failed_writes").state == "1"
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize("mode", ["control", "rehearse"])
+async def test_an_important_setting_that_somebody_changed(hass, entry, inverter, freezer, tmp_path, mode, monkeypatch):  # noqa: F811
+    from homeassistant.components.persistent_notification import _async_get_or_create_notifications as notes
+
+    settings(tmp_path, mode=mode)
+    c = await start(hass, entry)
+    names = {IDS["max_charge"]: "Battery Max Charging Current", IDS["copilot_soc"]: "Program 1 SOC", f"switch.{P}beep": "Beep"}
+    hass.states.async_set(f"switch.{P}beep", "on")
+    monkeypatch.setattr(c, "_inverter_settings", lambda: {k: (n, hass.states.get(k).state, "") for k, n in names.items()})
+    await minutes(hass, freezer, 2)
+    hass.states.async_set(f"switch.{P}beep", "off")
+    await minutes(hass, freezer, 1)
+    assert "battery_planner_foreign" not in notes(hass)
+    hass.states.async_set(IDS["max_charge"], 1)
+    await minutes(hass, freezer, 1)
+    if mode == "control":
+        assert "Battery Max Charging Current: 20 is now 1" in notes(hass)["battery_planner_foreign"]["message"]
+        assert c.show_data()["health"]["today"]["foreign"] == 1
+    else:  # another controller works there, so changes are normal
+        assert "battery_planner_foreign" not in notes(hass)
+    assert await hass.config_entries.async_unload(entry.entry_id)

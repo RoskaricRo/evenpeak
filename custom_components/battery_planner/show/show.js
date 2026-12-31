@@ -1,7 +1,9 @@
-// The energy page. It reads the same data as the Battery plan page and has no buttons that change anything.
+// The energy page. It reads the same data as the Battery plan page and has one button that writes to the inverter: "Put everything back" (saved.js).
 import { createScene } from "./scene.js";
 import { Charts, clock, dayName, level, model, sum } from "./charts.js";
 import { drawFlat } from "./flat.js";
+import "./box.js";
+import "./saved.js";
 import { kindOf, skyOf } from "./weather.js";
 
 const LIGHT = "--bg:#fff;--ink:#14202b;--soft:#586673;--line:#dfe5ea;--card:#f5f7f8;--sun:#d98e00;--grid:#2f7de1;--bat:#0d9a78;--use:#8794a0;--limit:#c4362f;--p1:#d9f0e6;--p2:#eaeef1;--p3:#ffd9c7;--pop:#ffffffee;--figs:#123a4d;color-scheme:light;";
@@ -33,6 +35,7 @@ section svg{display:block;width:100%;margin-top:12px;touch-action:pan-y;overflow
 .top{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between}
 .key{display:flex;flex-wrap:wrap;gap:4px 18px;font-size:14px;color:var(--soft);margin-top:8px}.key i{display:inline-block;width:12px;height:12px;border-radius:4px;margin-right:6px;vertical-align:-1px}.key i.l{height:0;width:20px;border-top:2px dashed var(--ink);border-radius:0;vertical-align:4px}.key i.s{height:0;width:14px;border-top:3px solid var(--ink);border-radius:0;vertical-align:4px}
 .pop{position:absolute;pointer-events:none;background:var(--pop);border-radius:12px;box-shadow:0 6px 26px #0003;padding:9px 13px;font-size:14px;line-height:1.5;white-space:nowrap;display:none;z-index:3}.pop b{font-weight:600}.pop i{display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:7px}
+#ch{border-collapse:collapse;width:100%;max-width:640px;margin-top:10px}#ch th,#ch td{padding:7px 0 7px 16px;text-align:right;border-top:1px solid var(--line)}#ch th{color:var(--soft);font-weight:400;font-size:14px;border:0}#ch th:first-child,#ch td:first-child{text-align:left;padding-left:0}#ct b{color:var(--limit)}
 footer{color:var(--soft);font-size:14px;padding-bottom:40px!important}
 @media(max-width:860px){main{grid-template-columns:minmax(0,1fr)}.fig .w{grid-template-columns:repeat(2,minmax(0,1fr));gap:24px 18px}.say p{font-size:15px}.tagp b{font-size:17px}.tagp span{font-size:13px;padding:5px 10px}section{padding:16px 14px 12px;border-radius:14px}}
 @media(max-width:600px){.hero{height:620px}.say h1{padding-right:48px}}
@@ -51,6 +54,9 @@ footer{color:var(--soft);font-size:14px;padding-bottom:40px!important}
 <section><h2>Where the energy went</h2><p id="dt"></p><svg id="d"></svg></section>
 <section><h2>Highest grid power this month</h2><p id="pt"></p><div class="key"><span><i style="background:var(--grid)"></i>Copilot, measured</span><span><i class="s"></i>Our plan, simulated</span></div><svg id="p"></svg><p class="note2" id="ps"></p></section>
 <section class="full"><h2 id="ht">House use</h2><p>Stronger blue means more power, for example when the heat pump and the stove run together.</p><svg id="h"></svg></section>
+<section class="full"><battery-planner-box id="box"></battery-planner-box></section>
+<section class="full"><h2>Connection to the inverter</h2><p id="ct"></p><table id="ch"></table><p class="note2" id="cs"></p></section>
+<section class="full" id="sv" hidden><battery-planner-saved id="saved"></battery-planner-saved></section>
 </main><footer class="w"><img id="logo" alt="Evenpeak" height="34"> <span id="mode"></span> The plan with its reasons, and the comparison, are on the page Battery plan.</footer>`;
 
 const k = (v, n = 1) => v.toFixed(n), still = () => matchMedia("(prefers-reduced-motion:reduce)").matches;
@@ -95,7 +101,7 @@ class Show extends HTMLElement {
     this.$("logo").src = new URL(this.hasAttribute("dark") ? "dark_logo.svg" : "logo.svg", import.meta.url).href;
     this.shadowRoot.querySelector("#mode").textContent = d?.mode ?? "";
     if (d?.storm) list.push("Storm button is on: our plan fills the battery and keeps it full.");
-    for (const a of d?.alerts || []) list.push(`Weather warning: ${a.event}, ${a.area}, until ${a.end.slice(0, 16).replace("T", " ")}`);
+    for (const a of d?.alerts || []) list.push(`Weather warning: ${a.event}, ${a.area}, ${a.when}`);
     this.$("warn").replaceChildren(...list.map((t) => { const b = document.createElement("div"), p = document.createElement("p"); b.className = "warn"; p.className = "w"; p.textContent = t; b.append(p); return b; }));
   }
 
@@ -123,6 +129,9 @@ class Show extends HTMLElement {
     const since = d.power?.since?.slice(0, 7) === d.power?.month && d.power?.since ? dayName(d.power.since.slice(0, 10), { day: "numeric", month: "long" }) : "";
     const gain = (d.compare.real - d.compare.sim) / 100, days = Math.max(1, Math.round(d.compare.hours / 24));
     const box = (h, v, unit, p) => `<div><p class="h">${h}</p><b>${v} <small>${unit}</small></b><p>${p}</p></div>`;
+    if (d.health) this._health(d.health);
+    if (d.box) { const b = this.$("box"); b.hass = this._hass; b.admin = this._hass.user?.is_admin !== false; b.show(d.box, d.time);
+      if (b.admin) { this.$("sv").hidden = false; const s = this.$("saved"); s.hass = this._hass; s.refresh(); } }
     this.$("f").innerHTML = box("Solar today", k(made), "kWh", known > 90 ? `${k(sum(D, (r) => r.fc))} kWh expected for the day` : "until now")
       + (d.power ? box(since ? "Highest grid power" : "Highest grid power this month", k(peak), "kW", `${since ? `Counted only since ${since}. ` : ""}Limit today ${k(d.limit / 1000)} kW`) : box("Grid power now", m.grid == null ? "" : k(m.grid / 1000), "kW", `Limit today ${k(d.limit / 1000)} kW`))
       + box("Price now", k(price), "cents", `${word[0].toUpperCase() + word.slice(1)}${until}`)
@@ -133,6 +142,22 @@ class Show extends HTMLElement {
     const night = hour < rise || hour > set, dark = this.hasAttribute("dark"), h = this.$("hero").style, grey = skyOf(kind, night, dark);
     h.background = night ? "radial-gradient(ellipse at 60% 75%,#33406f,#0b1228 75%)" : dark ? "linear-gradient(#17384f,#4d7486)" : "linear-gradient(#a5d6f3,#fdf3df)"; if (grey) h.background = `linear-gradient(${grey})`; h.color = night || dark ? "#fff" : "#0f2230";
     h.setProperty("--chip", night || dark ? "#101a2bd9" : "#ffffffe0"); h.setProperty("--chipink", night || dark ? "#fff" : "#14202b"); return night;
+  }
+
+  _health(h) { // small problems are only shown here; Home Assistant gives a notification for the big ones
+    const t = (iso) => (iso ? `${iso.slice(0, 10) === this.data.time.slice(0, 10) ? "" : dayName(iso.slice(0, 10), { day: "numeric", month: "short" }) + ", "}${iso.slice(11, 16)}` : "");
+    const el = (tag, text) => { const e = document.createElement(tag); e.textContent = text; return e; }, a = h.today, all = h.total;
+    const say = h.major ? el("b", h.major) : h.gap_since ? `No new reading since ${t(h.gap_since)}. This often ends by itself.` : h.state === "ok" ? "Everything works. No problem today." : "It works now. There were small problems today.";
+    this.$("ct").replaceChildren(say);
+    const rows = [["Gaps in the readings", "gaps", a.gap_minutes ? ` (${Math.round(a.gap_minutes)} min)` : ""], ["Failed writes", "write_errors"]];
+    if (h.mode === "control" || all.foreign) rows.push(["Important settings changed by something else", "foreign"]);
+    if (h.proxy != null) rows.push(["Proxy: read errors", "proxy_read_errors"], ["Proxy: failed tries, most repaired by itself", "proxy_failed_tries"], ["Proxy: write errors", "proxy_write_errors"], ["Proxy: refused writes", "proxy_refused"]);
+    const line = (cells, tag) => { const r = document.createElement("tr"); r.append(...cells.map((c) => el(tag, c))); return r; };
+    this.$("ch").replaceChildren(line(["", "Today", "Total", "Last"], "th"), ...rows.map(([name, key, more = ""]) => line([name, Math.round(a[key]) + more, Math.round(all[key]), t(h.last[key]) || "never"], "td")));
+    const begun = h.since ? `Counted since ${dayName(h.since.slice(0, 10), { day: "numeric", month: "long" })}. ` : "";
+    this.$("cs").textContent = begun + (h.mode === "control" ? "" : "Evenpeak does not write to the inverter in this working mode, so there can be no failed writes. ")
+      + (h.proxy == null ? "Single Modbus errors can be counted only by the proxy pysolarmanproxy-write." : h.proxy ? "" : "The proxy does not answer now, so its numbers can be old. ")
+      + (h.watchdog ? ` ${h.watchdog}` : "");
   }
 
   _graphs() { const d = this.data; if (d) this.charts.draw(d, this.day, +d.time.slice(11, 13) + d.time.slice(14, 16) / 60); }

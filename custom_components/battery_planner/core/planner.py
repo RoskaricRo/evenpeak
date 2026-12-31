@@ -19,6 +19,7 @@ STEADY = 0.5  # cents per quarter hour: a smaller gain is no reason to change wh
 LEVELS = (0.0, 0.1, 0.2, 0.35, 0.5, 0.7)  # grid caps that are tried, between the lowest billed power and the limit
 MANUAL = 100.0  # cents for each % that is missing when a manual charge ends: the person asked for it, so it comes before price
 SOON = 0.05  # cents for each % and quarter hour, so that a manual charge does not wait until the last moment
+KEPT = 5.0  # %. A charge is for the bad weather when the battery then stays at this level until it comes
 SHORT = 30.0  # cents for each kWh and quarter hour below what a heavy day would need
 
 
@@ -279,8 +280,14 @@ def _search(
 def _finish(plan: list[PlanSlot], prices: list[float], s: Settings) -> None:
     """Give each charging run its end level as target, and say why each slot does what it does."""
     target = None
+    charging = kept = False
+    lowest = None  # battery level from here until the next bad weather. None: no bad weather ahead
     for i in range(len(plan) - 1, -1, -1):
         p = plan[i]
+        if not (charging and p.action == "charge"):  # one answer for the whole run, from the level it ends with
+            kept = lowest is not None and lowest >= p.soc - KEPT
+        charging = p.action == "charge" and not p.alert and not p.manual
+        lowest = 100.0 if p.alert else None if lowest is None else min(lowest, p.soc)
         if p.action == "charge" and not p.manual:
             target = target if target is not None else min(100.0, float(int(p.soc + 0.999)))
             p.target_soc = target
@@ -292,7 +299,7 @@ def _finish(plan: list[PlanSlot], prices: list[float], s: Settings) -> None:
         elif p.manual:
             p.reason = f"Your manual charge to {p.target_soc:.0f} %"
         elif p.action == "charge":
-            if any(q.alert for q in plan[i + 1 :]):
+            if kept:  # energy that is used again before the warning was charged for its price
                 p.reason = "Bad weather is coming: charge before it starts"
             else:
                 p.reason = f"Cheap now ({p.price:.1f} c), needed later at up to {max(later, default=p.price):.1f} c"

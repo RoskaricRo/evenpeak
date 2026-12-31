@@ -1,4 +1,4 @@
-"""Two buttons for mode: control."""
+"""Two buttons for mode: control, and one that saves a report."""
 from __future__ import annotations
 
 from homeassistant.components.button import ButtonEntity
@@ -12,6 +12,7 @@ async def async_setup_entry(hass, entry, async_add_entities) -> None:
     async_add_entities([
         ControlButton(c, "resume", "Resume control", "mdi:play", c.async_resume_control),
         ControlButton(c, "hand_back", "Stop control, leave safe settings", "mdi:hand-back-left", c.async_hand_back),
+        ReportButton(c, "report", "Something is wrong", "mdi:alert-box", c.async_report),
     ])
 
 
@@ -30,3 +31,9 @@ class ControlButton(CoordinatorEntity, ButtonEntity):
 
     async def async_press(self) -> None:
         await self._action()
+
+
+class ReportButton(ControlButton):
+    """Saves one file with the last hours. It works in every mode and changes nothing."""
+
+    available = True

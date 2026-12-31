@@ -7,6 +7,12 @@ from datetime import datetime, timedelta
 KEEP = 300
 GAP = timedelta(minutes=15)  # after a longer pause, the time of a change is not known
 MEASURED = re.compile(r"power factor", re.I)  # listed as a setting by Solarman, but moves by itself every few minutes
+# With mode: control nobody else should touch these, because the plan depends on them. The four settings that Evenpeak
+# writes itself are watched in control.py.
+IMPORTANT = re.compile(
+    r"(grid peak shaving|battery grid charging|time of use|work mode|energy pattern|export surplus|solar sell|solar export).*"
+    r"|battery (max|shutdown|low|restart|capacity|operation|discharging|charging).*|program .* (time|power|voltage|mode)", re.I)
+OWN = re.compile(r"(grid peak shaving|battery grid charging current|program .* (soc|charging))", re.I)
 PROGRAM = re.compile(r"^Program ([1-6]) (.+)$")
 
 
@@ -32,6 +38,13 @@ def _join(found: list[tuple[str, str, str, str]]) -> list[tuple[str, str, str, s
             name = f"Program {joined} {name}"
         lines.append((name, old, new, unit))
     return lines
+
+
+def important(item: dict) -> bool:
+    """A change that somebody else made and that matters to the plan. A switch may have the name of a number we write."""
+    if OWN.fullmatch(item["setting"]) and item["new"] not in ("on", "off"):
+        return False
+    return bool(IMPORTANT.fullmatch(item["setting"]))
 
 
 class Changes:

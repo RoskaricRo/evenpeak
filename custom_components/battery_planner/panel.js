@@ -193,7 +193,7 @@ export function render(root, data, own) {
   wrap.append(el("h1", {}, data.title || "Battery plan"), el("p", {}, data.subtitle || "Test stage. This page only reads and plans. Copilot controls the battery."));
   if (data.problem) wrap.append(el("section", { class: "note" }, el("p", {}, data.problem)));
   if (data.storm) wrap.append(el("section", { class: "note" }, el("p", {}, "Storm button is on: the plan fills the battery and keeps it full.")));
-  for (const a of data.alerts || []) wrap.append(el("section", { class: "note" }, el("p", {}, `Weather warning: ${a.event}, ${a.area}, until ${a.end.slice(0, 16).replace("T", " ")}`)));
+  for (const a of data.alerts || []) wrap.append(el("section", { class: "note" }, el("p", {}, `Weather warning: ${a.event}, ${a.area}, ${a.when}`)));
 
   if (own) wrap.append(own);
 

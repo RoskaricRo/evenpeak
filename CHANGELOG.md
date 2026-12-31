@@ -1,5 +1,35 @@
 # Changes
 
+## 0.15.2
+
+- The rain in the picture looks like rain: many short, thin, half-transparent drops, with small rings where they reach the ground. Light rain has fewer drops than heavy rain.
+
+## 0.15.1
+
+- The weather warning on both pages showed only its end, and in UTC instead of local time. Now it has the start and the end in local time, for example "from Friday 19:00 to Saturday 09:59". The plan always used the right times.
+
+## 0.15.0
+
+- **Watchdog.** With `mode: control`, Evenpeak tells [pysolarmanproxy-write](https://github.com/RoskaricRo/pysolarmanproxy-write) 1.2.0 each minute that it is alive. When nothing comes for 15 minutes, the proxy writes safe settings: grid charging off, your grid limit, the reserve level. Afterwards Evenpeak says what happened and waits for "Resume control".
+- **Saved inverter settings.** All settings of the inverter are saved in a file at the first run, and again just before Evenpeak takes control. Without that second file it writes nothing.
+- **Put everything back**, on Energy view: compares the inverter with a saved file. With `mode: control` a button writes the settings back that Evenpeak may change, and stops control. The other differences are listed, to change by hand.
+- The plan said "Bad weather is coming" for every charge before a weather warning, also when that energy is used again before the warning starts. Now only the energy that is kept for the warning has this reason. The plan itself is the same.
+- Reports also have the solar and house forecast beside the real values of the same day, and since when Evenpeak is running. The names of the weather station and the warning area are taken out.
+
+## 0.14.0
+
+- "Did it obey?" on Energy view: after each quarter hour Evenpeak checks where something went wrong. Were the readings good? Is the setting in the inverter? Did the battery do what is set? Was the forecast right? With `observe` and `rehearse` the inverter is checked against the settings that another controller gave it.
+- Button "Something is wrong", on Energy view and on the Evenpeak device: saves one file with the last hours, to find the reason later.
+- The same file is saved by itself at each big problem: connection lost, control paused, an important setting changed by something else, or the battery does not do what is set.
+- With `mode: control`: a notification when the battery does not do what is set for two quarter hours in a row.
+
+## 0.13.0
+
+- Energy view has a new part, "Connection to the inverter": gaps in the readings and failed writes, today and in total. The sensors "Lost readings" and "Failed writes" have the same numbers for graphs.
+- A notification comes only for big problems: no readings for 20 minutes, or many errors in one hour. It goes away when the problem is over.
+- With `mode: control`: a notification when somebody else changes an important setting that Evenpeak does not write itself, for example Work Mode or Time of Use.
+- With [pysolarmanproxy-write](https://github.com/RoskaricRo/pysolarmanproxy-write) 1.1.0 or newer: its exact numbers of read errors, write errors and refused writes. Set the address in Configure > Connection.
+
 ## 0.12.0
 
 - Sudden house use: when more than 1500 W is switched on or off, a new plan is made with the second reading, so within about two minutes. Before, it waited for the next quarter hour. These plans are in `quick-plans-YYYY-MM.csv`; `decisions-YYYY-MM-v3.csv` still has one line for each quarter hour.

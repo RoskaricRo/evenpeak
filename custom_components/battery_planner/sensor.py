@@ -1,7 +1,7 @@
 """Sensors about our own plan. All of them describe a simulation."""
 from __future__ import annotations
 
-from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
+from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
@@ -24,7 +24,16 @@ SENSORS = (
 )
 
 
+PROBLEMS = (("gaps", "Lost readings", "mdi:lan-disconnect"), ("write_errors", "Failed writes", "mdi:pencil-off"))
+PROXY_PROBLEMS = (
+    ("proxy_read_errors", "Proxy read errors", "mdi:lan-disconnect"), ("proxy_write_errors", "Proxy write errors", "mdi:pencil-off"),
+    ("proxy_refused", "Proxy refused writes", "mdi:shield-lock"),
+)
+
+
 async def async_setup_entry(hass, entry, async_add_entities) -> None:
+    c = hass.data[DOMAIN]
+    async_add_entities(ProblemSensor(c, *p) for p in PROBLEMS + (PROXY_PROBLEMS if c.config["proxy_status"] else ()))
     async_add_entities(PlannerSensor(hass.data[DOMAIN], *s) for s in SENSORS)
     async_add_entities([LaundrySensor(hass.data[DOMAIN]), WarningSensor(hass.data[DOMAIN]), ControlSensor(hass.data[DOMAIN])])
 
@@ -65,6 +74,29 @@ class ControlSensor(CoordinatorEntity, SensorEntity):
     def extra_state_attributes(self):
         w = self.coordinator.writer
         return {"mode": w.mode, "why": w.watch.paused or w.waiting, "last_write": w.watch.wrote}
+
+
+class ProblemSensor(CoordinatorEntity, SensorEntity):
+    """A number that only goes up, so that Home Assistant can make a graph for each day."""
+
+    _attr_has_entity_name = True
+    _attr_state_class = SensorStateClass.TOTAL_INCREASING
+    _attr_device_info = {"identifiers": {(DOMAIN, "planner")}, "name": "Evenpeak", "configuration_url": "homeassistant://battery-prices"}
+
+    def __init__(self, coordinator, kind, name, icon) -> None:
+        super().__init__(coordinator)
+        self._kind, self._attr_name, self._attr_icon = kind, name, icon
+        self._attr_unique_id = f"{DOMAIN}_{kind}"
+
+    @property
+    def native_value(self):
+        return round(self.coordinator.health.total.get(self._kind, 0))
+
+    @property
+    def extra_state_attributes(self):
+        h = self.coordinator.health
+        out = {"today": round(h.today.get(self._kind, 0)), "last": h.last.get(self._kind), "counted_since": h.since}
+        return {**out, "minutes_today": h.today.get("gap_minutes", 0)} if self._kind == "gaps" else out
 
 
 class WarningSensor(CoordinatorEntity, SensorEntity):

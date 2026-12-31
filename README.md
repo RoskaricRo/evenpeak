@@ -84,11 +84,12 @@ Prices are price lists, as on your bill: each list has its days, and each time o
 - [Control mode](docs/control-mode.md)
 - [Supported inverters](docs/inverters.md)
 - [What we learned from Deye Copilot, and how it was tested](docs/copilot-and-testing.md)
+- [When something is wrong](docs/when-something-is-wrong.md)
 - [Changes](CHANGELOG.md)
 
 ## Your data
 
-Everything stays in your Home Assistant, in `/config/battery_planner` and `.storage`. Two things use the internet, and both can be turned off: MeteoAlarm warnings, and, only when you fill in panels, the Open-Meteo solar forecast, which gets your approximate location (rounded to about 1 km). The recorded files show when somebody is at home, so look at them before you attach one to an issue.
+Everything stays in your Home Assistant, in `/config/battery_planner` and `.storage`. Two things use the internet, and both can be turned off: MeteoAlarm warnings, and, only when you fill in panels, the Open-Meteo solar forecast, which gets your approximate location (rounded to about 1 km). The recorded files, and the reports from the button "Something is wrong", show when somebody is at home. So do not attach them to a public issue. Reports have no passwords, serial numbers, network addresses or location, but do not publish them. The same is true for the files in `inverter-settings`.
 
 ## Develop
 

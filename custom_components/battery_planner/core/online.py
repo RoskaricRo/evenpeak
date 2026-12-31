@@ -53,6 +53,16 @@ def parse_alerts(xml: str, area: str = "", events: str = EVENTS) -> list[dict]:
     return out
 
 
+def shown(alerts: list[dict], now: datetime) -> list[dict]:
+    """The warnings that are not over yet, with their time in words. `now` gives the time zone; the feed has UTC."""
+    out = []
+    for a in alerts:
+        start, end = (datetime.fromisoformat(a[k]).astimezone(now.tzinfo) for k in ("start", "end"))
+        if end > now:
+            out.append({**a, "when": f"until {end:%A %H:%M}" if start <= now else f"from {start:%A %H:%M} to {end:%A %H:%M}"})
+    return out
+
+
 def alert_at(alerts: list[dict], when: datetime) -> bool:
     return any(datetime.fromisoformat(a["start"]) <= when < datetime.fromisoformat(a["end"]) for a in alerts)
 

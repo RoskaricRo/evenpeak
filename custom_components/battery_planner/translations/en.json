@@ -32,7 +32,8 @@
           "prices": "Prices",
           "solar": "Solar panels",
           "weather": "Weather and warnings",
-          "washing": "Washing and drying"
+          "washing": "Washing and drying",
+          "connection": "Connection"
         }
       },
       "mode": {
@@ -124,6 +125,13 @@
           "laundry_hours": "Washing machine or dryer, until measured: length of one run (hours)",
           "laundry_power_w": "Washing machine or dryer, until measured: highest power of one machine (W)",
           "laundry_kwh": "Washing machine or dryer, until measured: energy of one run (kWh)"
+        }
+      },
+      "connection": {
+        "title": "Connection",
+        "description": "Only for the proxy pysolarmanproxy-write. It gives the exact numbers of Modbus errors. Leave it empty when you do not have it.",
+        "data": {
+          "proxy_status": "Address and status port of the proxy, for example 192.0.2.20:1504"
         }
       }
     },
