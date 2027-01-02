@@ -2,7 +2,7 @@
 const CSS = `
 :host{display:block}*{box-sizing:border-box}[hidden]{display:none!important}h2{font-size:21px;line-height:1.2;font-weight:600;letter-spacing:-.01em;margin:0}h3{font-size:16px;margin:22px 0 0}p{margin:3px 0 0;color:var(--soft);font-size:15px}
 .strip{display:grid;grid-template-columns:repeat(96,minmax(0,1fr));gap:1px;margin-top:14px}.strip i{height:30px;border-radius:2px;background:var(--line)}.hours{display:flex;justify-content:space-between;color:var(--soft);font-size:13px;margin-top:4px}
-.ok{background:var(--bat)!important}.plan{background:var(--sun)!important}.inverter{background:var(--limit)!important}.writing{background:var(--grid)!important}.readings{background:var(--use)!important}
+.ok{background:var(--bat)!important}.plan{background:var(--use)!important}.inverter{background:var(--limit)!important}.writing{background:var(--grid)!important}.readings{background:var(--sun)!important}
 .key{display:flex;flex-wrap:wrap;gap:4px 18px;font-size:14px;color:var(--soft);margin-top:10px}.key i{display:inline-block;width:12px;height:12px;border-radius:4px;margin-right:6px;vertical-align:-1px;background:var(--line)}
 ul{list-style:none;margin:10px 0 0;padding:0}li{padding:7px 0;border-top:1px solid var(--line)}li b{font-weight:600}.file{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 14px;max-width:640px}
 button,.get{font:inherit;color:var(--ink);background:none;border:1px solid var(--line);border-radius:22px;padding:0 18px;min-height:44px;cursor:pointer}button:disabled{opacity:.5;cursor:default}.go{background:var(--ink);color:var(--bg);border-color:var(--ink);font-weight:600}
@@ -13,8 +13,8 @@ const el = (tag, attrs = {}, ...kids) => {
   for (const [k, v] of Object.entries(attrs)) if (k.startsWith("on")) e.addEventListener(k.slice(2), v); else if (typeof v === "boolean") e[k] = v; else e.setAttribute(k, v);
   e.append(...kids.flat()); return e;
 };
-const NAMES = { ok: "Everything as it should be", plan: "Plan: the forecast was wrong", inverter: "Inverter or battery: did not do what is set", writing: "Writing: the setting is not in the inverter", readings: "Readings: missing or wrong" };
-const API = "battery_planner/reports", clock = (t) => t.slice(11, 16);
+const NAMES = { ok: "Everything as it should be", plan: "Worked well, but house use or sun was not as expected", inverter: "Inverter or battery: did not do what is set", writing: "Writing: the setting is not in the inverter", readings: "Readings: missing or wrong" };
+const API = "evenpeak/reports", clock = (t) => t.slice(11, 16);
 
 class Box extends HTMLElement {
   constructor() {
@@ -30,7 +30,7 @@ class Box extends HTMLElement {
       const at = 96 + Math.floor(new Date(t).getTime() / 900000) - end; if (!cells[at]) continue;
       cells[at].className = where; cells[at].title = `${clock(t)} ${NAMES[where]}${what ? `. ${what}` : judged ? "" : ". The inverter was not checked"}`;
     }
-    const count = (k) => checks.filter((c) => c[1] === k).length, bad = checks.filter((c) => c[1] !== "ok").reverse(), hours = [24, 18, 12, 6].map((h) => clock(this._ago(h)));
+    const count = (k) => checks.filter((c) => c[1] === k).length, bad = checks.filter((c) => c[1] !== "ok" && c[1] !== "plan").reverse(), hours = [24, 18, 12, 6].map((h) => clock(this._ago(h)));
     this.view.replaceChildren(el("h2", {}, "Did it obey?"),
       el("p", {}, `Each quarter hour of the last 24 hours. ${controls ? "" : "Evenpeak writes nothing now, so the inverter is checked against the settings that another controller gave it."}`),
       el("div", { class: "strip", role: "img", "aria-label": checks.length ? Object.keys(NAMES).map((k) => `${NAMES[k]}: ${count(k)}`).join(". ") : "Nothing checked yet" }, cells), el("div", { class: "hours" }, hours.map((h) => el("span", {}, h)), el("span", {}, "now")),
@@ -52,7 +52,7 @@ class Box extends HTMLElement {
         : el("div", { class: "end" }, el("button", { type: "button", class: "go", onclick: () => { this.form = true; this.say = ""; this._form(); this.shadowRoot.querySelector("textarea").focus(); } }, "Something is wrong")),
       el("p", { role: "status" }, this.say),
       last.length ? el("ul", {}, last.map((n) => el("li", { class: "file" }, this._name(n), this.admin ? el("button", { type: "button", "aria-label": `Download the report of ${this._name(n)}`, onclick: () => this._get(n) }, "Download") : []))) : [],
-      last.length ? el("p", {}, "The files are in /config/battery_planner/reports. They show when somebody was at home, so do not put them in a public place.") : []);
+      last.length ? el("p", {}, "The files are in /config/evenpeak/reports. They show when somebody was at home, so do not put them in a public place.") : []);
     const box = this.shadowRoot.querySelector("textarea"); if (box) box.value = typed;
   }
   _name(n) { const m = n.match(/(\d{4})-(\d\d)-(\d\d)-(\d\d)(\d\d)\d\d-(by-\w+)/); return `${+m[3]}. ${+m[2]}. ${m[1]}, ${m[4]}:${m[5]}, ${m[6] === "by-hand" ? "saved by a person" : "saved by itself"}`; }
@@ -64,7 +64,7 @@ class Box extends HTMLElement {
   }
   async _get(n) { // Home Assistant gives an address that works for a short time without a login
     try { const { path } = await this.hass.callWS({ type: "auth/sign_path", path: `/api/${API}/${n}` }); const a = el("a", { href: path, download: n }); this.shadowRoot.append(a); a.click(); a.remove(); }
-    catch (e) { this.say = "The download did not start. You can copy the file from /config/battery_planner/reports."; this._form(); }
+    catch (e) { this.say = "The download did not start. You can copy the file from /config/evenpeak/reports."; this._form(); }
   }
 }
-if (!customElements.get("battery-planner-box")) customElements.define("battery-planner-box", Box);
+if (!customElements.get("evenpeak-box")) customElements.define("evenpeak-box", Box);

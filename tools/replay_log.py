@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "custom_components" / "battery_planner"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "custom_components" / "evenpeak"))
 from core.battery import Command, step  # noqa: E402
 from core.compare import Peaks, Totals, fair_cost  # noqa: E402
 from core.history import History  # noqa: E402
@@ -152,7 +152,7 @@ def report(rows, results, s: Settings) -> str:
                   **network.power_table(month, {"real": real_peaks.month(month), "sim": sim_peaks.month(month)}, s)},
         "track": [[r["time"].isoformat(), r["soc"], round(x[3], 1), r["grid"], round(x[1])] for r, x in zip(rows, track)][::4],
     }
-    js = (Path(__file__).resolve().parents[1] / "custom_components" / "battery_planner" / "panel.js").read_text(encoding="utf-8")
+    js = (Path(__file__).resolve().parents[1] / "custom_components" / "evenpeak" / "show" / "plan.js").read_text(encoding="utf-8")
     js = js.replace("export function render", "function render")
     text = json.dumps(data).replace("<", "\\u003c")
     return ("<!DOCTYPE html><html lang='en'><meta charset='utf-8'><meta name='viewport' content='width=device-width'>"

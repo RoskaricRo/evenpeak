@@ -23,7 +23,7 @@ class ControlButton(CoordinatorEntity, ButtonEntity):
         super().__init__(coordinator)
         self._attr_unique_id = f"{DOMAIN}_{key}"
         self._attr_name, self._attr_icon, self._action = name, icon, action
-        self._attr_device_info = {"identifiers": {(DOMAIN, "planner")}, "name": "Evenpeak", "configuration_url": "homeassistant://battery-prices"}
+        self._attr_device_info = {"identifiers": {(DOMAIN, "planner")}, "name": "Evenpeak", "configuration_url": "homeassistant://evenpeak/prices"}
 
     @property
     def available(self) -> bool:

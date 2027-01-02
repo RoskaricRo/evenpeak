@@ -45,19 +45,28 @@ More in [Supported inverters](docs/inverters.md).
 
 ## Install
 
-The folder and the settings keep the technical name `battery_planner`; the name you see is Evenpeak.
-
 You need Home Assistant and a working Solarman integration.
 
-1. **HACS:** add this repository as a custom repository of the type Integration, and download it. **By hand:** copy `custom_components/battery_planner` into the `custom_components` folder of your Home Assistant configuration.
+1. **HACS:** add this repository as a custom repository of the type Integration, and download it. **By hand:** copy `custom_components/evenpeak` into the `custom_components` folder of your Home Assistant configuration.
 2. Restart Home Assistant.
 3. Settings > Devices & services > Add integration > **Evenpeak**. Solarman's sensors are found by themselves; check them.
 4. Open **Configure** and fill in your limits, battery, prices and panels.
-5. Open **Battery plan** in the left menu.
+5. Open **Evenpeak** in the left menu.
+
+### From version 0.15 or older
+
+The technical name was `battery_planner` until 0.15. To move:
+
+1. Keep the old folder `custom_components/battery_planner`, and put `custom_components/evenpeak` beside it. Restart Home Assistant.
+2. Settings > Devices & services > Add integration > **Evenpeak**, and press Submit.
+
+Settings, logs, learned data and the history of the sensors come over. The old version is turned off, and a notification lists the sensors that got a new name. Nothing moves while the old version has `mode: control`.
+
+To go back: delete the entry Evenpeak that is on, and enable the old one. It continues with its own files from the day of the move. After some days without problems, delete the old entry, `custom_components/battery_planner` and `/config/battery_planner`.
 
 ## Settings
 
-All settings are in one file, `/config/battery_planner/settings.yaml`, with a comment for each line. The **Configure** button changes the same file, so use what you like better. See [Settings](docs/settings.md) and [an example file](docs/settings.example.yaml).
+All settings are in one file, `/config/evenpeak/settings.yaml`, with a comment for each line. The **Configure** button changes the same file, so use what you like better. See [Settings](docs/settings.md) and [an example file](docs/settings.example.yaml).
 
 Prices are price lists, as on your bill: each list has its days, and each time of the day an import and an export price. You change them in a table.
 
@@ -66,6 +75,8 @@ Prices are price lists, as on your bill: each list has its days, and each time o
 **The network charges are Slovenian.** The network time blocks, the public holidays and the power charge for 2026 and 2027 are in the code (`core/network.py`). For another country this file must be changed. A new network table is needed for 2028.
 
 ## Pages
+
+One entry in the left menu, with a tab for each page. Each browser opens the tab that was used last.
 
 | Page | For |
 |---|---|
@@ -89,7 +100,7 @@ Prices are price lists, as on your bill: each list has its days, and each time o
 
 ## Your data
 
-Everything stays in your Home Assistant, in `/config/battery_planner` and `.storage`. Two things use the internet, and both can be turned off: MeteoAlarm warnings, and, only when you fill in panels, the Open-Meteo solar forecast, which gets your approximate location (rounded to about 1 km). The recorded files, and the reports from the button "Something is wrong", show when somebody is at home. So do not attach them to a public issue. Reports have no passwords, serial numbers, network addresses or location, but do not publish them. The same is true for the files in `inverter-settings`.
+Everything stays in your Home Assistant, in `/config/evenpeak` and `.storage`. Two things use the internet, and both can be turned off: MeteoAlarm warnings, and, only when you fill in panels, the Open-Meteo solar forecast, which gets your approximate location (rounded to about 1 km). The recorded files, and the reports from the button "Something is wrong", show when somebody is at home. So do not attach them to a public issue. Reports have no passwords, serial numbers, network addresses or location, but do not publish them. The same is true for the files in `inverter-settings`.
 
 ## Develop
 
@@ -103,4 +114,4 @@ pytest
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE). The 3D library [three.js](https://threejs.org) (MIT) is included, see `custom_components/battery_planner/show/THREE-LICENSE`. This project does not belong to Deye, Solarman or Home Assistant.
+MIT, see [LICENSE](LICENSE). The 3D library [three.js](https://threejs.org) (MIT) is included, see `custom_components/evenpeak/show/THREE-LICENSE`. Created by [RoskaricRo](https://github.com/RoskaricRo), built with Claude. This project does not belong to Deye, Solarman or Home Assistant.

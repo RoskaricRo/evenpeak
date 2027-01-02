@@ -1,4 +1,4 @@
-"""Reads and writes /config/battery_planner/settings.yaml, and finds the entities for a first file."""
+"""Reads and writes /config/evenpeak/settings.yaml, and finds the entities for a first file."""
 from __future__ import annotations
 
 import logging

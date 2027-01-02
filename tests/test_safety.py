@@ -8,11 +8,11 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMockResponse
 
-from custom_components.battery_planner.const import DOMAIN
-from custom_components.battery_planner.core import saved
+from custom_components.evenpeak.const import DOMAIN
+from custom_components.evenpeak.core import saved
 
 from test_control import IDS, P, inverter, minutes, rows, settings, start  # noqa: F401 - the fixture
-from test_home_assistant import entry  # noqa: F401 - the fixture
+from test_home_assistant import entry, house  # noqa: F401 - the fixture
 
 URL = "http://192.0.2.20:1504"
 
@@ -114,7 +114,7 @@ async def test_after_the_watchdog_it_waits_for_a_person(hass, entry, inverter, f
     c = await start(hass, entry)
     await minutes(hass, freezer, 20)
     assert "Nothing was heard from Evenpeak for 15 minutes" in c.writer.watch.paused and "13 January at 12:2" in c.writer.watch.paused
-    assert "watchdog" in notes(hass)["battery_planner_control"]["message"] and len(inverter.writes) == before
+    assert "watchdog" in notes(hass)["evenpeak_control"]["message"] and len(inverter.writes) == before
     assert len(c.reports) == 1 and "has written safe settings" in card(c)
 
     proxy.gone = True  # the door would let nothing through, so it stays paused
@@ -192,7 +192,7 @@ async def test_put_everything_back(hass, entry, inverter, freezer, tmp_path, has
     c = await start(hass, entry)
     await c.async_set_storm(True)
     await minutes(hass, freezer, 5)
-    client, api = await hass_client(), "/api/battery_planner/saved"
+    client, api = await hass_client(), "/api/evenpeak/saved"
     file = next(n for n in c.saved if "before-control" in n)
     data = await (await client.get(api, params={"file": file})).json()
     assert data["controls"] and data["files"] == c.saved and data["rows"] and all(r["button"] for r in data["rows"])
@@ -236,9 +236,9 @@ async def test_put_back_writes_nothing_without_control(hass, entry, inverter, fr
     await minutes(hass, freezer, 2)
     hass.states.async_set(IDS["copilot_limit"], 1234)
     client = await hass_client()
-    answer = await (await client.post("/api/battery_planner/saved", json={"put_back": c.saved[0]})).json()
+    answer = await (await client.post("/api/evenpeak/saved", json={"put_back": c.saved[0]})).json()
     assert "Only mode: control" in answer["wrong"] and inverter.writes == []
-    page = await (await client.get("/api/battery_planner/saved")).json()
+    page = await (await client.get("/api/evenpeak/saved")).json()
     assert [(r["saved"], r["now"]) for r in page["rows"]] == [("5000", "1234")] and not page["controls"]
     assert await hass.config_entries.async_unload(entry.entry_id)
 

@@ -6,6 +6,7 @@ from homeassistant import config_entries
 from homeassistant.core import callback
 from homeassistant.helpers import selector
 
+from . import move
 from .const import COPILOT, DOMAIN, GUESSES, MEASUREMENTS
 from .core.config_file import MODES, SECTIONS, clean, parse, together
 from .core.online import parse_panels
@@ -45,6 +46,8 @@ class Flow(config_entries.ConfigFlow, domain=DOMAIN):
     async def async_step_user(self, user_input=None):
         if user_input is not None:
             return self.async_create_entry(title="Evenpeak", data=user_input)
+        if move.old_entry(self.hass):
+            return await self.async_step_move()
         text = await self.hass.async_add_executor_job(read, path_of(self.hass))
         if text is not None and not (await self.hass.async_add_executor_job(parse, text))[1]:
             return self.async_create_entry(title="Evenpeak", data={})  # a good settings file is already there
@@ -57,6 +60,15 @@ class Flow(config_entries.ConfigFlow, domain=DOMAIN):
             )
             fields[name] = _entity("sensor" if needed else "number,select,sensor")
         return self.async_show_form(step_id="user", data_schema=vol.Schema(fields))
+
+    async def async_step_move(self, user_input=None):
+        """The version up to 0.15 is here under its old technical name. Everything is taken over when the entry starts."""
+        old = move.old_entry(self.hass)
+        if old and await move.async_controls(self.hass, old):
+            return self.async_abort(reason="controls")
+        if user_input is not None:
+            return self.async_create_entry(title="Evenpeak", data={})
+        return self.async_show_form(step_id="move", data_schema=vol.Schema({}))
 
     @staticmethod
     @callback

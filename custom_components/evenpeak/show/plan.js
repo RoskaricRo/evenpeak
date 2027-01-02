@@ -170,6 +170,7 @@ function forecast(f, now) {
   const other = f.points.some((p) => p[3] != null && p[2] != null && Math.abs(p[3] - p[2]) > 20);
   const state = !f.panels ? "Your panels are not entered in Configure, so the solar forecast is only the average of your last 5 days. It does not know tomorrow's weather."
     : !f.service ? "The weather service has not answered yet, so the solar forecast is only the average of your last 5 days."
+    : learned && f.better === false ? "The solar forecast is the weather service's own. A correction from your past days would have been worse in the last days, so it is not used now."
     : learned ? `The solar forecast is corrected from ${f.days_used} past days: it is ${change === 0 ? "about the same as" : `about ${Math.abs(change)} % ${change < 0 ? "lower" : "higher"} than`} what the weather service says. Each hour of the day has its own correction.`
     : `The solar forecast is not corrected yet. It needs 3 usable days, and it has ${f.days_used}.`;
   const kwh = (v) => (v == null ? "" : num(v)), days = f.days || [];
@@ -248,8 +249,8 @@ export function render(root, data, own) {
   root.replaceChildren(el("style", {}, CSS), wrap);
 }
 
-if (!customElements.get("battery-planner-panel")) {
-  customElements.define("battery-planner-panel", class extends HTMLElement {
+if (!customElements.get("evenpeak-panel")) {
+  customElements.define("evenpeak-panel", class extends HTMLElement {
     set hass(hass) {
       this._hass = hass;
       if (!this._timer && this.isConnected) this._start();
@@ -263,10 +264,9 @@ if (!customElements.get("battery-planner-panel")) {
       this._load();
     }
     async _changes() { // "Change the plan" is in its own file. Without it the page still shows everything else.
-      const version = new URL(import.meta.url).searchParams.get("v");
-      try { await import(new URL(`show-${version}/own.js`, import.meta.url).href); } catch (e) { return null; }
-      const own = document.createElement("battery-planner-own");
-      own.send = (body) => this._hass.callApi("POST", "battery_planner/own", body);
+      try { await import("./own.js"); } catch (e) { return null; }
+      const own = document.createElement("evenpeak-own");
+      own.send = (body) => this._hass.callApi("POST", "evenpeak/own", body);
       own.addEventListener("changed", () => this._load());
       return own;
     }
@@ -275,7 +275,7 @@ if (!customElements.get("battery-planner-panel")) {
       const own = await this._own;
       if (own?.open && this.shadowRoot.childElementCount) return; // somebody is filling in the form
       try {
-        const data = await this._hass.callApi("GET", "battery_planner/data");
+        const data = await this._hass.callApi("GET", "evenpeak/data");
         if (own?.open && this.shadowRoot.childElementCount) return;
         own?.show(data);
         render(this.shadowRoot, data, own);

@@ -50,7 +50,7 @@ class Laundry extends HTMLElement {
   async _load() {
     if (!this._hass) { this._wait ??= setTimeout(() => { this._wait = null; if (this.isConnected) this._load(); }, 300); return; }
     let late = false;
-    try { this.data = await this._hass.callApi("GET", "battery_planner/laundry"); } catch (e) { late = true; }
+    try { this.data = await this._hass.callApi("GET", "evenpeak/laundry"); } catch (e) { late = true; }
     if (this.isConnected) this._paint(late);
   }
 
@@ -85,4 +85,4 @@ class Laundry extends HTMLElement {
     }
   }
 }
-if (!customElements.get("battery-planner-laundry")) customElements.define("battery-planner-laundry", Laundry);
+if (!customElements.get("evenpeak-laundry")) customElements.define("evenpeak-laundry", Laundry);

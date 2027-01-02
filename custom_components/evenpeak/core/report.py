@@ -1,6 +1,6 @@
 """One file with the hours before a problem, so that nobody has to search in many logs and guess the minute.
 
-It stays in Home Assistant, in /config/battery_planner/reports. It has no passwords, serial numbers, network addresses or
+It stays in Home Assistant, in /config/evenpeak/reports. It has no passwords, serial numbers, network addresses or
 location, but it shows when somebody was at home. So it never belongs in a public place.
 """
 from __future__ import annotations

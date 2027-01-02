@@ -45,7 +45,7 @@ The settings that are in the inverter then stay. **Stop control, leave safe sett
 
 Other important settings, for example Work Mode, Time of Use, the times of the programs or Battery Max Charging Current, are never written by Evenpeak. When one of them changes, you get a notification, and Energy view counts it. Less important changes are only listed on the page Battery plan.
 
-`sensor.evenpeak_control` (`sensor.battery_planner_control` if you installed it before 0.10.0) is `observing`, `rehearsing`, `waiting`, `in control` or `paused`. Use it for your own warning.
+`sensor.evenpeak_control` is `observing`, `rehearsing`, `waiting`, `in control` or `paused`. Use it for your own warning.
 
 ## Watchdog
 
@@ -60,7 +60,7 @@ Set it up with the address in Configure > Connection, for example `192.0.2.20:15
 
 ## Saved inverter settings
 
-Evenpeak saves all settings that Solarman shows, with their values, in `/config/battery_planner/inverter-settings`:
+Evenpeak saves all settings that Solarman shows, with their values, in `/config/evenpeak/inverter-settings`:
 
 - at the first run, in every working mode (`...-first-run.yaml`, kept for ever),
 - just before the first write of `mode: control` (`...-before-control.yaml`). If this file can't be saved, nothing is written,

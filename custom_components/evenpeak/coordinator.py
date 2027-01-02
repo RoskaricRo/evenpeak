@@ -124,7 +124,7 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
         if self.config["tell_update"] and saved and saved.get("version") != self.version:  # a browser that is still open keeps the old texts until then
             persistent_notification.async_create(
                 self.hass, "Please reload this page once (Ctrl+F5 on a computer; on a phone close and open the app), so that your "
-                "browser shows the new texts.\n\n[Prices](/battery-prices) · [Battery plan](/battery-planner) · [Energy view](/battery-energy)",
+                "browser shows the new texts.\n\n[Prices](/evenpeak/prices) · [Battery plan](/evenpeak/plan) · [Energy view](/evenpeak/energy)",
                 f"Evenpeak was updated to {self.version}", DOMAIN + "_updated",
             )
         self.history = History.from_dict(saved.get("history"))
@@ -164,14 +164,14 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
         await self._learn_runs()
         await self._minute(dt_util.utcnow())
         # In the background, so that a missing internet connection never delays the start
-        self.config_entry.async_create_background_task(self.hass, self._fetch(), "battery_planner_fetch")
+        self.config_entry.async_create_background_task(self.hass, self._fetch(), "evenpeak_fetch")
         self._stop.append(async_track_time_interval(self.hass, self._minute, READ_EVERY))
         self.config_entry.async_on_unload(
             self.hass.bus.async_listen(EVENT_HOMEASSISTANT_FINAL_WRITE, self._save)  # nothing is lost at a restart
         )
         self._stop.append(async_track_time_interval(self.hass, self._fetch, timedelta(minutes=30)))
         self._stop.append(async_track_time_interval(self.hass, self._learn_runs, timedelta(minutes=30)))
-        self.config_entry.async_create_background_task(self.hass, self._write_past(), "battery_planner_past")
+        self.config_entry.async_create_background_task(self.hass, self._write_past(), "evenpeak_past")
         self._stop.append(async_track_time_interval(self.hass, self._write_past, timedelta(hours=24)))
 
     async def async_stop(self) -> None:
@@ -295,9 +295,14 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
             try:
                 async with session.get(online.ALERT_URL, timeout=20) as answer:
                     answer.raise_for_status()
-                    self.alerts = online.parse_alerts(
+                    alerts = online.parse_alerts(
                         await answer.text(), self.config.get(CONF_AREA, ""), self.config.get(CONF_EVENTS, online.EVENTS)
                     )
+                # Before the list is replaced, so that a warning that was taken back is not lost without a trace
+                now = dt_util.now()
+                before, self.alerts = self.alerts, alerts
+                if found := online.changes(before, alerts, now):
+                    await self.hass.async_add_executor_job(self._append, f"warnings-{now:%Y-%m}.csv", found)
                 self.fetched["alerts"] = dt_util.utcnow().isoformat()
             except Exception as err:  # noqa: BLE001 - offline is normal; the last warnings stay in use
                 _LOGGER.info("Weather warnings not available: %s", err)
@@ -354,7 +359,7 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
                 when = dt_util.as_local(utc + quarter * SLOT)
                 known = self.forecast.days.get(when.date().isoformat(), {}).get(slot_of(when), [None] * 3)
                 self.forecast.remember(when, watts, known[1], known[2])
-                if may_be_reduced(*state):
+                if may_be_reduced(*state, self.settings.max_export_w):
                     self.forecast.mark_reduced(when)
 
     # Every minute ---------------------------------------------------------------------
@@ -419,12 +424,12 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
         newest = None if None in values.values() else max(s.last_reported for s in states)
         self.health.reading(now, newest and dt_util.as_local(newest))
         if self.config["proxy_status"] and not self._status.locked():
-            self.config_entry.async_create_background_task(self.hass, self._ask_proxy(), "battery_planner_proxy")
+            self.config_entry.async_create_background_task(self.hass, self._ask_proxy(), "evenpeak_proxy")
         major = self.health.major(now)
         if major and not self._major:
             persistent_notification.async_create(
                 self.hass, f"{major} Look at the connection: the inverter, its data logger, the proxy, and the Solarman integration."
-                "\n\n[Energy view](/battery-energy)", "Evenpeak: problem with the connection to the inverter", DOMAIN + "_connection",
+                "\n\n[Energy view](/evenpeak/energy)", "Evenpeak: problem with the connection to the inverter", DOMAIN + "_connection",
             )
             self._report_itself("connection", major)
         elif not major:
@@ -470,7 +475,7 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
         if what and not self._disobeyed:
             persistent_notification.async_create(
                 self.hass, f"{what}. This is so for half an hour now. The settings are in the inverter, so the reason is in the "
-                "inverter or the battery.\n\n[Energy view](/battery-energy)", "Evenpeak: the battery does not do what is set", DOMAIN + "_obey",
+                "inverter or the battery.\n\n[Energy view](/evenpeak/energy)", "Evenpeak: the battery does not do what is set", DOMAIN + "_obey",
             )
             self._report_itself("inverter", what)
         elif not what and self._disobeyed:
@@ -482,7 +487,7 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
         if last and now - last < ONCE:
             return
         self._reported[kind] = now
-        self.config_entry.async_create_background_task(self.hass, self._report_quietly(why), "battery_planner_report")
+        self.config_entry.async_create_background_task(self.hass, self._report_quietly(why), "evenpeak_report")
 
     async def _report_quietly(self, why: str) -> None:
         try:
@@ -716,7 +721,7 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
             if 0 < seconds <= LONGEST_GAP:
                 self._account(self.last, seconds, soc)
         self.history.add(now, load, pv)
-        if may_be_reduced(soc, grid, battery):
+        if may_be_reduced(soc, grid, battery, self.settings.max_export_w):
             self.forecast.mark_reduced(now)
         self.quarters.add(now, pv, load, grid, battery, soc, self.sim_soc)
         before = self.sudden.present() or (None, self.plan[0].load_w if self.plan else load)
@@ -849,7 +854,7 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
             if self.last == now or self.last is None or (now - self.last).total_seconds() < 120:
                 # In the background: the inverter can need some time for each setting
                 self.config_entry.async_create_background_task(
-                    self.hass, self._control(now, self.plan[0], self.now["soc"]), "battery_planner_write"
+                    self.hass, self._control(now, self.plan[0], self.now["soc"]), "evenpeak_write"
                 )
         await self._write_forecasts(now)
         await self.store.async_save(self._to_save())
@@ -898,7 +903,7 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
         late = self.short["at"] if self.short and self.short["late"] else ""
         if late and late != self._told:
             persistent_notification.async_create(
-                self.hass, self.warning + "\n\n[Battery plan](/battery-planner)", "Evenpeak: battery too low for the expensive hours",
+                self.hass, self.warning + "\n\n[Battery plan](/evenpeak/plan)", "Evenpeak: battery too low for the expensive hours",
                 DOMAIN + "_short",
             )
         elif not late:
@@ -1012,7 +1017,7 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
         f = self.forecast
         return {
             "points": points, **f.table(self.history.days), "panels": bool(f.panels),
-            "service": bool(self.solar), "days_used": f.days_used, "day_factor": f.day_factor,
+            "service": bool(self.solar), "days_used": f.days_used, "day_factor": f.day_factor, "better": f.better,
             "hours": {str(h): v for h, v in sorted(f.hours.items())},
         }
 

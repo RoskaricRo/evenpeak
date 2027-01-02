@@ -10,12 +10,18 @@ from .tariff import grid_limit
 LOWEST_LIMIT_W = 1000
 GRACE = timedelta(minutes=7)  # Solarman reads the settings every 5 minutes; until then it shows what was written
 MOST_WRITES = 600  # in one day. Replaying a real January needed about 150, and 383 on the busiest day
-FAR = 15  # %. The battery can't lose more in a quarter hour
+FAR = 15  # %. The battery can't lose or gain more in a quarter hour
+NEAR = 5  # %. A level is written in steps of this size, not again for each percent
 CHARGE, KEEP = "Grid", "Disabled"
 NAMES = {
     "limit": "Grid Peak shaving", "level": "Program 1-6 SOC", "charging": "Program 1-6 Charging",
     "current": "Battery Grid Charging Current",
 }
+
+
+def _stay(level: float, have: float) -> int:
+    """The level that the inverter has when it is near enough, else the next full step."""
+    return int(have) if level <= have <= level + NEAR else int(min(100, ceil(level / NEAR) * NEAR))
 
 
 def wanted(plan, soc: float, have: dict, s: Settings) -> dict:
@@ -31,13 +37,16 @@ def wanted(plan, soc: float, have: dict, s: Settings) -> dict:
         "current": have["current"],  # means nothing while the grid does not charge, so it is left alone
     }
     if plan.action == "hold":
-        level = int(min(100, max(out["level"], ceil(soc))))
-        # A held battery loses a little. The level is not written again for each percent.
-        out["level"] = int(have["level"]) if have["charging"] == KEEP and level <= have["level"] <= level + 2 else level
+        # At or above the battery's own level it is held, so a little more is the same
+        out["level"] = _stay(max(out["level"], ceil(soc)), have["level"])
     elif plan.action == "use" and have["charging"] == KEEP and s.min_soc <= have["level"] and soc > max(have["level"], out["level"]) + FAR:
         out["level"] = int(have["level"])  # far away, so it changes nothing in the next quarter hour
     if plan.grid_charge:
-        out["level"] = 100 if plan.alert else out["level"]
+        if plan.alert:
+            out["level"] = 100
+        elif not plan.manual:  # the current decides how much is charged, and the next plan says when to stop
+            far = have["charging"] == CHARGE and min(have["level"], out["level"]) >= soc + FAR
+            out["level"] = int(have["level"]) if far else _stay(out["level"], have["level"])
         out["current"] = int(min(s.max_grid_charge_current, max(1, plan.grid_charge_current)))
     return out
 

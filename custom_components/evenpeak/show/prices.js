@@ -60,7 +60,7 @@ class Prices extends HTMLElement {
     if (!this._hass) return;
     this._busy = true;
     try {
-      const d = await this._hass.callApi("GET", "battery_planner/prices"); this.data = d;
+      const d = await this._hass.callApi("GET", "evenpeak/prices"); this.data = d;
       // Each row keeps its start; its end is always the start of the next row, so no hour can be forgotten or doubled
       this.lists = d.lists.map((p) => ({ ...p, times: p.times.map((t) => ({ start: minutes(t.from), import: String(t.import), export: String(t.export) })), vat_percent: String(p.vat_percent) }));
       this.changed = false; this._draw(); this._say("");
@@ -142,10 +142,10 @@ class Prices extends HTMLElement {
     const lists = this.lists.map((p) => ({ name: p.name, from: p.from, to: p.to, vat_percent: number(p.vat_percent), times: p.times.map((t, k) => ({ from: clock(t.start), to: clock(p.times[k + 1]?.start ?? 1440), import: number(t.import), export: number(t.export) })) }));
     this.$("save").disabled = true; this._say("Saving …");
     try {
-      const { wrong } = await this._hass.callApi("POST", "battery_planner/prices", { lists });
+      const { wrong } = await this._hass.callApi("POST", "evenpeak/prices", { lists });
       if (wrong) { this._say(`Not saved. ${wrong}.`, true); this._buttons(); return; }
       await this._load(); this._say("Saved. The plan now uses these prices.");
     } catch (e) { this._say("Not saved, because Home Assistant did not answer.", true); this._buttons(); }
   }
 }
-if (!customElements.get("battery-planner-prices")) customElements.define("battery-planner-prices", Prices);
+if (!customElements.get("evenpeak-prices")) customElements.define("evenpeak-prices", Prices);

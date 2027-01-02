@@ -1,5 +1,22 @@
 # Changes
 
+## 0.16.0
+
+- **The technical name is now `evenpeak`**, before `battery_planner`: the folder in `custom_components`, the folder in `/config`, and the names of the sensors. To move from an older version, put the new folder beside the old one, restart, and add the integration Evenpeak. Settings, logs, learned data and the history of the sensors come over. The old files stay, so there is a way back. See the [README](README.md#from-version-015-or-older).
+- **One entry in the left menu**, with the tabs Battery plan, Energy view and Pranje. Each browser opens the tab that was used last. Old bookmarks still work.
+- After an update that changes only the pages, loading the page again is enough. Home Assistant needs no restart for that. Updating to this version still needs one.
+- New log `warnings-YYYY-MM.csv`: when a severe weather warning came, changed, was over, or was removed early.
+- The repository is checked with the HACS action.
+- The plan and the rules for writing are the same as in 0.15.5.
+
+## 0.15.5
+
+- **Solar forecast.** Quarter hours with a full battery were left out of the learning, also while the surplus was sold. Those are the sunniest ones, and the panels were not reduced then, so the correction stayed too low. Now they count, unless the export is at its limit. The marks of past days are made again once from Home Assistant's recorder.
+- The correction of the solar forecast is used only when it would have been better than the weather service alone on the last 5 days. The page Battery plan says so when it is not used.
+- Fewer writes: the battery level is written in steps of 5 %, not for each percent of a slow charge. The current still decides how much is charged. On one logged day this was 115 values instead of 271.
+- "Did it obey?": house use or sun other than expected is grey and not in the list of problems any more. Only real problems have a colour.
+- Two reasons for holding the battery were wrong. "Keep the battery for more expensive hours" was also there when no later hour is more expensive, or when the battery is kept for bad weather. The plan itself is the same.
+
 ## 0.15.4
 
 - The notification after an update is now off. You can turn it on in Configure > Notifications, or with `after_update: true` in the settings file. Notifications about problems stay. Without it, remember to load an open page again after an update.

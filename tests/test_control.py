@@ -8,10 +8,10 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
-from custom_components.battery_planner.const import DOMAIN, GUESSES, MEASUREMENTS
-from custom_components.battery_planner.core.config_file import defaults, dump, parse
+from custom_components.evenpeak.const import DOMAIN, GUESSES, MEASUREMENTS
+from custom_components.evenpeak.core.config_file import defaults, dump, parse
 
-from test_home_assistant import entry, section, set_states  # noqa: F401 - the fixture
+from test_home_assistant import entry, house, section, set_states  # noqa: F401 - the fixture
 
 P = "deye_solar_inverter_"
 IDS = {
@@ -246,15 +246,14 @@ async def test_the_price_page_changes_the_file(hass, entry, inverter, freezer, t
     path = tmp_path / DOMAIN / "settings.yaml"
     text = path.read_text()
     old = "prices:\n  normal: 10\n  evening: 20\n\n"
-    old_id = er.async_get(hass).async_get_or_create("sensor", DOMAIN, f"{DOMAIN}_control", suggested_object_id="battery_planner_control", config_entry=entry).entity_id
-    hass.config_entries.async_update_entry(entry, title="Battery Planner (test stage)")
+    old_id = er.async_get(hass).async_get_or_create("sensor", DOMAIN, f"{DOMAIN}_control", suggested_object_id="evenpeak_control", config_entry=entry).entity_id
     path.write_text(text[:text.index("prices:")] + old + text[text.index("# One line for each roof side"):])
     c = await start(hass, entry)
-    assert hass.states.get(old_id).state == "rehearsing" and entry.title == "Evenpeak"  # the new name keeps the old entity ids
+    assert hass.states.get(old_id).state == "rehearsing"
     assert not c.mistake and c.writer.mode == "rehearse" and c.settings.prices[0].times[0][1] == 10
     assert "import: 0.1," in path.read_text() and old in path.with_name("settings-before-0.10.yaml").read_text()
 
-    client, url = await hass_client(), "/api/battery_planner/prices"
+    client, url = await hass_client(), "/api/evenpeak/prices"
     data = await (await client.get(url)).json()
     assert data["used"] == 0 and data["lists"][0]["times"][3]["import"] == 0.2
     data["lists"][0]["times"][3]["import"] = 0.3
@@ -301,7 +300,7 @@ async def test_problems_are_counted_and_only_big_ones_give_a_notification(hass, 
     aioclient_mock.get("http://192.0.2.20:1504", json={**status, "read_errors": 2})
     await minutes(hass, freezer, 1)
     assert data()["state"] == "minor" and hass.states.get("sensor.evenpeak_proxy_read_errors").state == "2"
-    assert "battery_planner_connection" not in notes(hass)
+    assert "evenpeak_connection" not in notes(hass)
 
     aioclient_mock.clear_requests()  # the proxy is gone: nothing else stops
     aioclient_mock.get("http://192.0.2.20:1504", exc=TimeoutError())
@@ -312,12 +311,12 @@ async def test_problems_are_counted_and_only_big_ones_give_a_notification(hass, 
         async_fire_time_changed(hass, dt_util.utcnow())
         await hass.async_block_till_done(wait_background_tasks=True)
         if i == 10:
-            assert data()["today"]["gaps"] == 1 and "battery_planner_connection" not in notes(hass)
+            assert data()["today"]["gaps"] == 1 and "evenpeak_connection" not in notes(hass)
     assert data()["state"] == "major" and data()["proxy"] is False
-    assert "no readings from the inverter" in notes(hass)["battery_planner_connection"]["message"]
+    assert "no readings from the inverter" in notes(hass)["evenpeak_connection"]["message"]
     hass.states.async_set(GUESSES["soc"], old.state, old.attributes)
     await minutes(hass, freezer, 1)
-    assert "battery_planner_connection" not in notes(hass)  # it goes away by itself
+    assert "evenpeak_connection" not in notes(hass)  # it goes away by itself
     lost = hass.states.get("sensor.evenpeak_lost_readings")
     assert lost.state == "1" and lost.attributes["today"] == 1 and lost.attributes["minutes_today"] >= 20
     assert await hass.config_entries.async_unload(entry.entry_id)
@@ -347,12 +346,12 @@ async def test_an_important_setting_that_somebody_changed(hass, entry, inverter,
     await minutes(hass, freezer, 2)
     hass.states.async_set(f"switch.{P}beep", "off")
     await minutes(hass, freezer, 1)
-    assert "battery_planner_foreign" not in notes(hass)
+    assert "evenpeak_foreign" not in notes(hass)
     hass.states.async_set(IDS["max_charge"], 1)
     await minutes(hass, freezer, 1)
     if mode == "control":
-        assert "Battery Max Charging Current: 20 is now 1" in notes(hass)["battery_planner_foreign"]["message"]
+        assert "Battery Max Charging Current: 20 is now 1" in notes(hass)["evenpeak_foreign"]["message"]
         assert c.show_data()["health"]["today"]["foreign"] == 1
     else:  # another controller works there, so changes are normal
-        assert "battery_planner_foreign" not in notes(hass)
+        assert "evenpeak_foreign" not in notes(hass)
     assert await hass.config_entries.async_unload(entry.entry_id)

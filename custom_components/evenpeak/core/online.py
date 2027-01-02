@@ -49,8 +49,44 @@ def parse_alerts(xml: str, area: str = "", events: str = EVENTS) -> list[dict]:
             continue
         start, end = text("onset") or text("effective"), text("expires")
         if start and end:
-            out.append({"start": start, "end": end, "event": text("event"), "area": text("areaDesc")})
+            out.append({"start": start, "end": end, "event": text("event"), "area": text("areaDesc"), "severity": text("severity").lower()})
     return out
+
+
+def changes(old: list[dict], new: list[dict], now: datetime) -> list[dict]:
+    """What is different from the last answer, for the log: new, changed, removed early, or over."""
+    def same(a: dict, b: dict) -> bool:
+        return all(a.get(k) == b.get(k) for k in ("start", "end", "event", "area"))
+
+    def times(a: dict) -> tuple[datetime, datetime]:
+        return datetime.fromisoformat(a["start"]), datetime.fromisoformat(a["end"])
+
+    def row(what: str, a: dict, before: dict | None = None) -> dict:
+        def local(x: dict | None, k: str) -> str:
+            return datetime.fromisoformat(x[k]).astimezone(now.tzinfo).isoformat(timespec="minutes") if x else ""
+
+        return {"time": now.isoformat(timespec="seconds"), "what": what, "event": a["event"], "severity": a.get("severity", ""),
+                "start": local(a, "start"), "end": local(a, "end"), "old_start": local(before, "start"), "old_end": local(before, "end"),
+                "old_severity": (before or {}).get("severity", ""), "area": a["area"]}
+
+    def unique(alerts: list[dict]) -> list[dict]:
+        return [a for i, a in enumerate(alerts) if not any(same(a, b) for b in alerts[:i])]
+
+    old, new = unique(old), unique(new)
+    gone, came = [a for a in old if not any(same(a, b) for b in new)], [b for b in new if not any(same(a, b) for a in old)]
+    out = []
+    for a in old:  # the same times, but another severity
+        b = next((b for b in new if same(a, b)), None)
+        if b and a.get("severity") and a["severity"] != b.get("severity"):
+            out.append(row("changed", b, a))
+    for a in gone:
+        b = next((b for b in came if (a["event"], a["area"]) == (b["event"], b["area"]) and times(a)[0] < times(b)[1] and times(b)[0] < times(a)[1]), None)
+        if b:  # the same warning with other times
+            came.remove(b)
+            out.append(row("changed", b, a))
+        else:
+            out.append(row("over" if times(a)[1] <= now else "removed early", a))
+    return out + [row("new", b) for b in came]
 
 
 def shown(alerts: list[dict], now: datetime) -> list[dict]:

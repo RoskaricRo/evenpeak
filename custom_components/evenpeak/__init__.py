@@ -5,32 +5,27 @@ It changes the inverter only with mode: control, and only in writer.py.
 """
 from __future__ import annotations
 
-from pathlib import Path
-
 from aiohttp import web
-from homeassistant.components.frontend import async_remove_panel
-from homeassistant.components.http import HomeAssistantView, StaticPathConfig
-from homeassistant.components.panel_custom import async_register_panel
+from homeassistant.components.http import HomeAssistantView
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
+from . import move, pages
 from .const import DOMAIN, PLATFORMS
 from .coordinator import PlannerCoordinator
 from .core import report
 from .core.prices import choose, compile_lists, normal
 from .settings_file import async_load, async_present, backup, path_of, write
 
-VERSION = "0.15.4"
-PANEL_JS = "/battery_planner_static/panel.js"
-SHOW = f"/battery_planner_static/show-{VERSION}"  # the version is in the address, so no old file stays in a browser
+VERSION = "0.16.0"
 
 
 class DataView(HomeAssistantView):
     """Gives the page its data. Needs a Home Assistant login, like every other API address."""
 
-    url = "/api/battery_planner/data"
-    name = "api:battery_planner:data"
+    url = "/api/evenpeak/data"
+    name = "api:evenpeak:data"
 
     def __init__(self, hass: HomeAssistant) -> None:
         self.hass = hass
@@ -45,8 +40,8 @@ class DataView(HomeAssistantView):
 class ShowView(DataView):
     """The same for the energy page."""
 
-    url = "/api/battery_planner/show"
-    name = "api:battery_planner:show"
+    url = "/api/evenpeak/show"
+    name = "api:evenpeak:show"
 
     async def get(self, request):
         coordinator = self.hass.data.get(DOMAIN)
@@ -58,8 +53,8 @@ class ShowView(DataView):
 class LaundryView(DataView):
     """The same for the washing page."""
 
-    url = "/api/battery_planner/laundry"
-    name = "api:battery_planner:laundry"
+    url = "/api/evenpeak/laundry"
+    name = "api:evenpeak:laundry"
 
     async def get(self, request):
         coordinator = self.hass.data.get(DOMAIN)
@@ -71,8 +66,8 @@ class LaundryView(DataView):
 class OwnView(DataView):
     """Extra power and battery charges that a person adds to the plan. Everyone who can log in may use it."""
 
-    url = "/api/battery_planner/own"
-    name = "api:battery_planner:own"
+    url = "/api/evenpeak/own"
+    name = "api:evenpeak:own"
 
     async def post(self, request):
         coordinator = self.hass.data.get(DOMAIN)
@@ -95,8 +90,8 @@ class OwnView(DataView):
 class ReportsView(DataView):
     """The button "Something is wrong". It only saves a file. Everyone who can log in may press it."""
 
-    url = "/api/battery_planner/reports"
-    name = "api:battery_planner:reports"
+    url = "/api/evenpeak/reports"
+    name = "api:evenpeak:reports"
 
     async def post(self, request):
         coordinator = self.hass.data.get(DOMAIN)
@@ -121,8 +116,8 @@ class ReportsView(DataView):
 class ReportView(DataView):
     """One saved report. It shows when somebody was at home, so only administrators get it."""
 
-    url = "/api/battery_planner/reports/{file}"
-    name = "api:battery_planner:report"
+    url = "/api/evenpeak/reports/{file}"
+    name = "api:evenpeak:report"
 
     async def get(self, request, file):
         coordinator = self.hass.data.get(DOMAIN)
@@ -142,8 +137,8 @@ class ReportView(DataView):
 class SavedView(DataView):
     """All settings of the inverter in files: compare, save now, and put back. Putting back works only with mode: control."""
 
-    url = "/api/battery_planner/saved"
-    name = "api:battery_planner:saved"
+    url = "/api/evenpeak/saved"
+    name = "api:evenpeak:saved"
 
     def _wrong(self, request):
         if self.hass.data.get(DOMAIN) is None:
@@ -176,8 +171,8 @@ class SavedView(DataView):
 class PricesView(DataView):
     """The price lists, for the page Prices. Saving writes settings.yaml; nothing here reaches the inverter."""
 
-    url = "/api/battery_planner/prices"
-    name = "api:battery_planner:prices"
+    url = "/api/evenpeak/prices"
+    name = "api:evenpeak:prices"
 
     def _entry(self, request) -> ConfigEntry | None:
         entries = self.hass.config_entries.async_entries(DOMAIN)
@@ -217,8 +212,7 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    if entry.title.startswith("Battery Planner"):  # its name before 0.10.0
-        hass.config_entries.async_update_entry(entry, title="Evenpeak")
+    await move.async_move(hass, entry)
     coordinator = PlannerCoordinator(hass, entry, *await async_load(hass, entry), version=VERSION)
     await coordinator.async_start()
     hass.data[DOMAIN] = coordinator
@@ -233,28 +227,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.http.register_view(ReportsView(hass))
         hass.http.register_view(SavedView(hass))
         hass.http.register_view(ReportView(hass))
-        await hass.http.async_register_static_paths(
-            [
-                StaticPathConfig(PANEL_JS, str(Path(__file__).parent / "panel.js"), False),
-                StaticPathConfig(SHOW, str(Path(__file__).parent / "show"), True),
-            ]
-        )
-    await async_register_panel(
-        hass, frontend_url_path="battery-planner", webcomponent_name="battery-planner-panel",
-        sidebar_title="Battery plan", sidebar_icon="mdi:battery-clock", module_url=f"{PANEL_JS}?v={VERSION}",
-    )
-    await async_register_panel(
-        hass, frontend_url_path="battery-energy", webcomponent_name="battery-planner-show",
-        sidebar_title="Energy view", sidebar_icon="mdi:home-lightning-bolt", module_url=f"{SHOW}/show.js",
-    )
-    await async_register_panel(
-        hass, frontend_url_path="battery-laundry", webcomponent_name="battery-planner-laundry",
-        sidebar_title="Pranje", sidebar_icon="mdi:washing-machine", module_url=f"{SHOW}/laundry.js",
-    )
-    await async_register_panel(  # not in the left menu: it is opened from Configure and from Energy view
-        hass, frontend_url_path="battery-prices", webcomponent_name="battery-planner-prices",
-        module_url=f"{SHOW}/prices.js", require_admin=True,
-    )
+        hass.http.register_view(pages.FileView())
+        hass.http.register_view(pages.MarkView())
+    hass.data[DOMAIN + "_pages"] = await pages.async_add(hass)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_reload))
     return True
@@ -267,9 +242,6 @@ async def _reload(hass: HomeAssistant, entry: ConfigEntry) -> None:
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if ok:
-        async_remove_panel(hass, "battery-planner")
-        async_remove_panel(hass, "battery-energy")
-        async_remove_panel(hass, "battery-laundry")
-        async_remove_panel(hass, "battery-prices")
+        pages.remove(hass, hass.data.pop(DOMAIN + "_pages"))
         await hass.data.pop(DOMAIN).async_stop()
     return ok

@@ -1,8 +1,8 @@
 {
-  "domain": "battery_planner",
+  "domain": "evenpeak",
   "name": "Evenpeak",
   "after_dependencies": ["recorder"],
-  "codeowners": [],
+  "codeowners": ["@RoskaricRo"],
   "config_flow": true,
   "dependencies": ["http", "frontend", "panel_custom"],
   "documentation": "https://github.com/RoskaricRo/evenpeak",
@@ -11,5 +11,5 @@
   "issue_tracker": "https://github.com/RoskaricRo/evenpeak/issues",
   "requirements": [],
   "single_config_entry": true,
-  "version": "0.15.4"
+  "version": "0.16.0"
 }

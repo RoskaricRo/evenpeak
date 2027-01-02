@@ -8,15 +8,15 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from custom_components.battery_planner.const import DOMAIN
-from custom_components.battery_planner.core import report
-from custom_components.battery_planner.core.battery import Command, step
-from custom_components.battery_planner.core.box import Box
-from custom_components.battery_planner.core.obey import MINUTE, Situation, check
-from custom_components.battery_planner.core.settings import Settings
+from custom_components.evenpeak.const import DOMAIN
+from custom_components.evenpeak.core import report
+from custom_components.evenpeak.core.battery import Command, step
+from custom_components.evenpeak.core.box import Box
+from custom_components.evenpeak.core.obey import MINUTE, Situation, check
+from custom_components.evenpeak.core.settings import Settings
 
 from test_control import IDS, inverter, minutes, settings, start  # noqa: F401 - the fixture
-from test_home_assistant import entry, set_states  # noqa: F401 - the fixture
+from test_home_assistant import entry, house, set_states  # noqa: F401 - the fixture
 
 T = datetime.fromisoformat("2027-01-13T11:00:00+01:00")
 S = Settings()
@@ -146,9 +146,9 @@ async def test_the_button_and_the_page(hass, entry, inverter, freezer, tmp_path,
 
     freezer.tick(timedelta(seconds=5))
     client = await hass_client()
-    answer = await (await client.post("/api/battery_planner/reports", json={"words": "the battery\n did not charge " + "x" * 900})).json()
+    answer = await (await client.post("/api/evenpeak/reports", json={"words": "the battery\n did not charge " + "x" * 900})).json()
     assert answer["wrong"] == "" and c.show_data()["box"]["reports"][0] == answer["name"]
-    url = f"/api/battery_planner/reports/{answer['name']}"
+    url = f"/api/evenpeak/reports/{answer['name']}"
     got = await client.get(url)
     assert got.status == 200 and "attachment" in got.headers["Content-Disposition"]
     with zipfile.ZipFile(io.BytesIO(await got.read())) as z:
@@ -162,14 +162,14 @@ async def test_the_button_and_the_page(hass, entry, inverter, freezer, tmp_path,
     assert "Running since: 13 January, 11:59" in summary and "Minutes in this file: 21, since 2027-01-13 11:59" in summary
     assert now["plan"] and "46.05" not in json.dumps(now)  # not where the house is
     for bad in ("settings.yaml", "..%2Fsettings.yaml", "evenpeak-2020-01-01-000000-by-hand.zip"):
-        assert (await client.get(f"/api/battery_planner/reports/{bad}")).status in (400, 404)
+        assert (await client.get(f"/api/evenpeak/reports/{bad}")).status in (400, 404)
     assert (await (await hass_client_no_auth()).get(url)).status == 401
     ws = await hass_ws_client(hass)  # the way the page downloads it
     await ws.send_json({"id": 1, "type": "auth/sign_path", "path": url})
     signed = (await ws.receive_json())["result"]["path"]
     assert (await (await hass_client_no_auth()).get(signed)).status == 200
     guest = await hass_client(hass_read_only_access_token)
-    assert (await guest.get(url)).status == 403 and (await guest.post("/api/battery_planner/reports", json={})).status == 200
+    assert (await guest.get(url)).status == 403 and (await guest.post("/api/evenpeak/reports", json={})).status == 200
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
@@ -182,7 +182,7 @@ async def test_it_saves_a_report_by_itself(hass, entry, inverter, freezer, tmp_p
     await c.async_change_plan({"kind": "charge", "start": "", "hours": 4, "target": 100})
     await minutes(hass, freezer, 60)
     assert not c.writer.watch.paused and c.box.checks[-1]["where"] == "inverter" and "should charge" in c.box.checks[-1]["what"]
-    assert "should charge" in notes(hass)["battery_planner_obey"]["message"]
+    assert "should charge" in notes(hass)["evenpeak_obey"]["message"]
     assert [r[-13:] for r in c.reports] == ["by-itself.zip"]  # one, not one for each quarter hour
     hass.states.async_set(IDS["copilot_limit"], 1234)  # somebody else
     await minutes(hass, freezer, 12)

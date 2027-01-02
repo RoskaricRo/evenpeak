@@ -16,7 +16,7 @@ class StormSwitch(CoordinatorEntity, SwitchEntity):
     _attr_name = "Storm (plan only)"
     _attr_icon = "mdi:weather-lightning"
     _attr_unique_id = f"{DOMAIN}_storm"
-    _attr_device_info = {"identifiers": {(DOMAIN, "planner")}, "name": "Evenpeak", "configuration_url": "homeassistant://battery-prices"}
+    _attr_device_info = {"identifiers": {(DOMAIN, "planner")}, "name": "Evenpeak", "configuration_url": "homeassistant://evenpeak/prices"}
 
     @property
     def is_on(self) -> bool:

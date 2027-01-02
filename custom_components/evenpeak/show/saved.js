@@ -10,7 +10,7 @@ const el = (tag, attrs = {}, ...kids) => {
   for (const [k, v] of Object.entries(attrs)) if (k.startsWith("on")) e.addEventListener(k.slice(2), v); else if (typeof v === "boolean") e[k] = v; else e.setAttribute(k, v);
   e.append(...kids.flat()); return e;
 };
-const API = "battery_planner/saved", WHY = { "first-run": "first run", "before-control": "before Evenpeak took control", "by-hand": "saved by hand" };
+const API = "evenpeak/saved", WHY = { "first-run": "first run", "before-control": "before Evenpeak took control", "by-hand": "saved by hand" };
 
 class Saved extends HTMLElement {
   constructor() { super(); this.attachShadow({ mode: "open" }); this.root = el("div"); this.shadowRoot.append(el("style", {}, CSS), this.root); this.busy = false; this.sure = false; this.say = ""; this.file = ""; }
@@ -53,4 +53,4 @@ class Saved extends HTMLElement {
     this.busy = false; await this._load(); this.say = say; this._draw();
   }
 }
-if (!customElements.get("battery-planner-saved")) customElements.define("battery-planner-saved", Saved);
+if (!customElements.get("evenpeak-saved")) customElements.define("evenpeak-saved", Saved);

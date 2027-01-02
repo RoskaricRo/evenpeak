@@ -50,13 +50,13 @@ footer{color:var(--soft);font-size:14px;padding-bottom:40px!important}
 <span class="seg" id="days"><button id="d-1" aria-pressed="false">Yesterday</button><button id="d0" aria-pressed="true">Today</button><button id="d1" aria-pressed="false">Tomorrow</button></span></div>
 <div class="key"><span><i style="background:var(--sun)"></i>Sun</span><span><i style="background:var(--grid)"></i>Grid</span><span><i style="background:var(--bat)"></i>Battery</span><span><i style="background:var(--use)"></i>House use</span><span>Pale: our plan, simulated</span><span>Scale in kW</span></div><svg id="a"></svg><div class="pop"></div></section>
 <section><h2>Solar: forecast and real</h2><p id="bt"></p><div class="key"><span><i style="background:var(--sun)"></i>Real</span><span><i class="l"></i>Forecast</span><span id="bm"><i style="background:var(--ink);opacity:.16"></i>Usual miss</span><span>Scale in kW</span></div><svg id="b"></svg><p class="note2" id="bn"></p><div class="pop"></div></section>
-<section><h2>Battery and price</h2><p>The colours behind the line show the price in cents, with network energy and VAT.</p><a class="go" href="/battery-prices">Change prices</a> <a class="go" id="own" href="/battery-planner">Change the plan</a><div class="key"><span><i style="background:var(--bat)"></i>Battery, real</span><span><i class="l"></i>Our plan, simulated</span><span>Scale in %</span></div><svg id="c"></svg><p class="note2" id="cn"></p><div class="pop"></div></section>
+<section><h2>Battery and price</h2><p>The colours behind the line show the price in cents, with network energy and VAT.</p><a class="go" href="/evenpeak/prices">Change prices</a> <a class="go" id="own" href="/evenpeak/plan">Change the plan</a><div class="key"><span><i style="background:var(--bat)"></i>Battery, real</span><span><i class="l"></i>Our plan, simulated</span><span>Scale in %</span></div><svg id="c"></svg><p class="note2" id="cn"></p><div class="pop"></div></section>
 <section><h2>Where the energy went</h2><p id="dt"></p><svg id="d"></svg></section>
 <section><h2>Highest grid power this month</h2><p id="pt"></p><div class="key"><span><i style="background:var(--grid)"></i>Copilot, measured</span><span><i class="s"></i>Our plan, simulated</span></div><svg id="p"></svg><p class="note2" id="ps"></p></section>
 <section class="full"><h2 id="ht">House use</h2><p>Stronger blue means more power, for example when the heat pump and the stove run together.</p><svg id="h"></svg></section>
-<section class="full"><battery-planner-box id="box"></battery-planner-box></section>
+<section class="full"><evenpeak-box id="box"></evenpeak-box></section>
 <section class="full"><h2>Connection to the inverter</h2><p id="ct"></p><table id="ch"></table><p class="note2" id="cs"></p></section>
-<section class="full" id="sv" hidden><battery-planner-saved id="saved"></battery-planner-saved></section>
+<section class="full" id="sv" hidden><evenpeak-saved id="saved"></evenpeak-saved></section>
 </main><footer class="w"><img id="logo" alt="Evenpeak" height="34"> <span id="mode"></span> The plan with its reasons, and the comparison, are on the page Battery plan.</footer>`;
 
 const k = (v, n = 1) => v.toFixed(n), still = () => matchMedia("(prefers-reduced-motion:reduce)").matches;
@@ -91,7 +91,7 @@ class Show extends HTMLElement {
 
   async _load() {
     if (!this._hass) { this._wait ??= setTimeout(() => { this._wait = null; if (this.isConnected) this._load(); }, 300); return; }
-    try { this.data = await this._hass.callApi("GET", "battery_planner/show"); this._late = false; this.shadowRoot.querySelector(".go").hidden = this._hass.user?.is_admin === false; } catch (e) { this._late = true; }
+    try { this.data = await this._hass.callApi("GET", "evenpeak/show"); this._late = false; this.shadowRoot.querySelector(".go").hidden = this._hass.user?.is_admin === false; } catch (e) { this._late = true; }
     if (this.isConnected) { this._paint(); this._graphs(); }
   }
 
@@ -162,4 +162,4 @@ class Show extends HTMLElement {
 
   _graphs() { const d = this.data; if (d) this.charts.draw(d, this.day, +d.time.slice(11, 13) + d.time.slice(14, 16) / 60); }
 }
-if (!customElements.get("battery-planner-show")) customElements.define("battery-planner-show", Show);
+if (!customElements.get("evenpeak-show")) customElements.define("evenpeak-show", Show);

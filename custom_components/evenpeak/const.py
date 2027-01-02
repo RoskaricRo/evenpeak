@@ -1,5 +1,5 @@
 """Names used by the integration."""
-DOMAIN = "battery_planner"
+DOMAIN = "evenpeak"
 PLATFORMS = ["sensor", "switch", "button"]
 
 # Required measurements

@@ -2,7 +2,7 @@
 
 Press **Something is wrong** at the bottom of Energy view, and write what you saw. This saves one file with the hours before it. It changes nothing.
 
-The file is in `/config/battery_planner/reports`, and administrators can download it from the page. Open `summary.txt` in it first.
+The file is in `/config/evenpeak/reports`, and administrators can download it from the page. Open `summary.txt` in it first.
 
 ## Did it obey?
 
@@ -13,7 +13,7 @@ After each quarter hour Evenpeak looks for the first place where something went 
 | Readings | Are they there, and do they add up? | Solarman, the data logger, the network, the chosen sensors |
 | Writing | Is the setting that Evenpeak wrote in the inverter? | only with `mode: control`: the proxy, another controller |
 | Inverter | Did the battery do what is set? | work mode, Time of Use, current limits, a cold or full battery |
-| Plan | Were house use and solar as expected? | cooking or heating that nobody could know, a wrong solar forecast |
+| Plan | Were house use and solar as expected? | cooking or heating that nobody could know, a wrong solar forecast. This is normal, so it is grey and not in the list |
 
 The inverter is checked with the same battery model that makes the plan. It gets the settings that the inverter really has, so this also works while another controller is active. The battery may differ by 500 W or 25 %, and the grid may be 300 W over its limit. In a 54-hour log of the tested system there was no false alarm in 218 quarter hours. Summer and other inverters were not tested.
 

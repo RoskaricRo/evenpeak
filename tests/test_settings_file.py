@@ -6,11 +6,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from custom_components.battery_planner.core.config_file import FIELDS, SECTIONS, clean, defaults, dump, parse
-from custom_components.battery_planner.core.control import MOST_WRITES, Watch, resting, steps, wanted
-from custom_components.battery_planner.core.prices import choose, compile_lists, from_old, missing, normal, usual
-from custom_components.battery_planner.core.settings import Settings
-from custom_components.battery_planner.core.tariff import energy, grid_charge_allowed
+from custom_components.evenpeak.core.config_file import FIELDS, SECTIONS, clean, defaults, dump, parse
+from custom_components.evenpeak.core.control import MOST_WRITES, Watch, resting, steps, wanted
+from custom_components.evenpeak.core.prices import choose, compile_lists, from_old, missing, normal, usual
+from custom_components.evenpeak.core.settings import Settings
+from custom_components.evenpeak.core.tariff import energy, grid_charge_allowed
 
 GOOD = {**defaults(), **{k: f"sensor.{k}" for k in ("soc", "battery_power", "grid_power", "load_power", "pv_power")}}
 NOW = datetime(2027, 1, 13, 12, 0)  # a Wednesday
@@ -59,7 +59,7 @@ def test_says_what_is_wrong(old, new, says):
 def test_the_example_in_the_documentation_is_up_to_date():
     text = (Path(__file__).parents[1] / "docs" / "settings.example.yaml").read_text(encoding="utf-8")
     assert text == dump({}), "run: python tools/write_example.py"
-    here = Path(__file__).parents[1] / "custom_components" / "battery_planner"
+    here = Path(__file__).parents[1] / "custom_components" / "evenpeak"
     words = json.loads((here / "strings.json").read_text(encoding="utf-8"))
     assert words == json.loads((here / "translations" / "en.json").read_text(encoding="utf-8"))
     for f in FIELDS:  # every setting is on the settings page
@@ -107,8 +107,8 @@ def test_a_list_with_years_goes_first_and_is_not_lost_when_it_ends():
     assert normal(yaml.safe_load(text))[0]["times"][1]["from"] == "16:00"
 
 
-def slot(action="use", limit=3000, target=30, charge=False, current=0, start=NOW, alert=False):
-    return SimpleNamespace(action=action, grid_limit_w=limit, target_soc=target, grid_charge=charge, grid_charge_current=current, alert=alert, start=start.isoformat())
+def slot(action="use", limit=3000, target=30, charge=False, current=0, start=NOW, alert=False, manual=False):
+    return SimpleNamespace(action=action, grid_limit_w=limit, target_soc=target, grid_charge=charge, grid_charge_current=current, alert=alert, manual=manual, start=start.isoformat())
 
 
 HAVE = {"limit": 5000, "level": 21, "charging": "Disabled", "current": 5}
@@ -132,8 +132,21 @@ def test_hold_keeps_the_level_and_does_not_write_each_percent():
     assert wanted(slot("hold", target=54.2), 54, HAVE, s)["level"] == 55
     held = {**HAVE, "level": 55}
     assert wanted(slot("hold", target=53), 53, held, s)["level"] == 55
-    assert wanted(slot("hold", target=52), 52, held, s)["level"] == 52
-    assert wanted(slot("hold", target=53), 53, {**held, "charging": "Grid"}, s)["level"] == 53
+    assert wanted(slot("hold", target=49), 49, held, s)["level"] == 50
+    assert wanted(slot("hold", target=56), 56, held, s)["level"] == 60  # the sun fills it
+    assert wanted(slot("hold", target=99), 99, held, s)["level"] == 100
+
+
+def test_a_slow_charge_does_not_write_each_percent():
+    s, have, levels = Settings(), dict(HAVE), []
+    for target in range(51, 75):  # each new plan charges one percent more
+        have = {**have, **wanted(slot("charge", target=target, charge=True, current=1), target - 1, have, s)}
+        levels.append(have["level"])
+    assert sorted(set(levels)) == [55, 60, 65, 70, 75] and all(lv >= t for lv, t in zip(levels, range(51, 75)))
+    far = {**HAVE, "level": 90, "charging": "Grid"}
+    assert wanted(slot("charge", target=70, charge=True, current=1), 50, far, s)["level"] == 90  # both far away
+    assert wanted(slot("charge", target=70, charge=True, current=1), 60, far, s)["level"] == 70
+    assert wanted(slot("charge", target=52, charge=True, current=1, manual=True), 50, HAVE, s)["level"] == 52  # as the person said
 
 
 def test_charging_starts_last_and_stops_first():

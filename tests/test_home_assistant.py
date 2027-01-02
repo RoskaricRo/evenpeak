@@ -10,8 +10,8 @@ from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 
-from custom_components.battery_planner.const import DOMAIN, GUESSES, MEASUREMENTS
-from custom_components.battery_planner.core import online
+from custom_components.evenpeak.const import DOMAIN, GUESSES, MEASUREMENTS
+from custom_components.evenpeak.core import online
 
 
 def set_states(hass, soc=50, battery=-3000, grid=5500, load=2500, pv=0):
@@ -21,13 +21,17 @@ def set_states(hass, soc=50, battery=-3000, grid=5500, load=2500, pv=0):
 
 
 @pytest.fixture
-async def entry(hass, aioclient_mock, tmp_path, hass_storage):
+async def house(hass, aioclient_mock, tmp_path, hass_storage):
     hass.config.config_dir = str(tmp_path)
     await hass.config.async_set_time_zone("Europe/Ljubljana")
     hass.config.latitude, hass.config.longitude = 46.05, 14.5  # the city, for sunrise and sunset
     aioclient_mock.get("https://feeds.meteoalarm.org/feeds/meteoalarm-legacy-atom-slovenia", exc=TimeoutError)  # offline
     set_states(hass)
     assert await async_setup_component(hass, "http", {})
+
+
+@pytest.fixture
+async def entry(hass, house):
     e = MockConfigEntry(domain=DOMAIN, data={**{k: GUESSES[k] for k in MEASUREMENTS}, "copilot_limit": GUESSES["copilot_limit"]})
     e.add_to_hass(hass)
     return e
@@ -51,22 +55,28 @@ async def test_runs_offline_and_calls_no_service(hass, entry, freezer, hass_clie
     assert real.network_cents == pytest.approx(real.import_kwh * 2.907, rel=0.01)
     assert sim.max_grid_w <= 6000
     assert hass.states.get("sensor.evenpeak_plan_now").state in ("charge", "hold", "use")
-    assert (await (await hass_client_no_auth()).get("/api/battery_planner/data")).status == 401
-    data = await (await (await hass_client()).get("/api/battery_planner/data")).json()
-    page = await (await hass_client()).get("/battery_planner_static/panel.js")
-    assert page.status == 200 and "battery-planner-panel" in await page.text()
-    assert "battery-planner" in hass.data["frontend_panels"]
-    panel = hass.data["frontend_panels"]["battery-energy"].config["_panel_custom"]["module_url"]
-    for file in ("show.js", "laundry.js", "scene.js", "charts.js", "flat.js", "weather.js", "three.module.min.js", "prices.js"):
+    assert (await (await hass_client_no_auth()).get("/api/evenpeak/data")).status == 401
+    data = await (await (await hass_client()).get("/api/evenpeak/data")).json()
+    panels = hass.data["frontend_panels"]
+    assert [p for p, x in panels.items() if x.sidebar_title == "Evenpeak"] == ["evenpeak"] and not panels["evenpeak"].require_admin
+    assert panels["battery-laundry"].config["tab"] == "pranje" and not panels["battery-laundry"].sidebar_title  # an old bookmark
+    start = await (await hass_client_no_auth()).get(panels["evenpeak"].config["_panel_custom"]["module_url"])
+    assert start.status == 200 and start.headers["Cache-Control"] == "no-cache"
+    assert (await (await hass_client_no_auth()).get("/api/evenpeak/page")).status == 401
+    mark = (await (await (await hass_client()).get("/api/evenpeak/page")).json())["mark"]
+    panel = f"/evenpeak_page/{mark}/show.js"
+    assert (await (await hass_client()).get(f"/evenpeak_page/{mark}/THREE-LICENSE")).status == 404
+    assert (await (await hass_client()).get(f"/evenpeak_page/{mark}/..%2Fconst.py")).status in (400, 404)
+    for file in ("app.js", "plan.js", "own.js", "box.js", "saved.js", "show.js", "laundry.js", "scene.js", "charts.js", "flat.js", "weather.js", "three.module.min.js", "prices.js"):
         page = await (await hass_client()).get(panel.replace("show.js", file))
         assert page.status == 200 and "javascript" in page.content_type
-    assert (await (await hass_client_no_auth()).get("/api/battery_planner/show")).status == 401
-    assert (await (await hass_client_no_auth()).get("/api/battery_planner/laundry")).status == 401
-    wash = await (await (await hass_client()).get("/api/battery_planner/laundry")).json()
+    assert (await (await hass_client_no_auth()).get("/api/evenpeak/show")).status == 401
+    assert (await (await hass_client_no_auth()).get("/api/evenpeak/laundry")).status == 401
+    wash = await (await (await hass_client()).get("/api/evenpeak/laundry")).json()
     state = hass.states.get("sensor.evenpeak_pranje")
-    assert "battery-laundry" in hass.data["frontend_panels"] and state.state == wash["words"]["name"] in ("zelena", "rumena", "rdeča")
+    assert state.state == wash["words"]["name"] in ("zelena", "rumena", "rdeča")
     assert wash["starts"][-1][0].startswith("2026-12-29T23:45") and state.attributes["nasvet"] and not wash["price_only"]
-    show = await (await (await hass_client()).get("/api/battery_planner/show")).json()
+    show = await (await (await hass_client()).get("/api/evenpeak/show")).json()
     assert [d["day"] for d in show["days"]] == ["2026-12-27", "2026-12-28", "2026-12-29"]
     assert all(len(d["slots"]) == 96 for d in show["days"])
     today = show["days"][1]["slots"]
@@ -182,7 +192,7 @@ async def test_lists_changed_settings_of_the_inverter(hass, aioclient_mock, entr
         assert len(rows := list(csv.DictReader(f))) == 3 and rows[0]["soc"] == "50.0"
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done(wait_background_tasks=True)
-    data = await (await (await hass_client()).get("/api/battery_planner/data")).json()
+    data = await (await (await hass_client()).get("/api/evenpeak/data")).json()
     assert len(data["changes"]) == 3 and data["settings_watched"] == 8
     assert await hass.config_entries.async_unload(entry.entry_id)
 
@@ -210,8 +220,8 @@ async def test_options(hass, aioclient_mock, entry):
     assert bad["errors"] == {"panels": "panels"}
     options = await section(hass, entry, "prices")  # only the way to the page with the table
     assert (await hass.config_entries.options.async_configure(options["flow_id"], {}))["type"] == "create_entry"
-    texts = json.loads((Path(__file__).parents[1] / "custom_components/battery_planner/strings.json").read_text())
-    assert "(/battery-prices)" in texts["options"]["step"]["prices"]["description"]
+    texts = json.loads((Path(__file__).parents[1] / "custom_components/evenpeak/strings.json").read_text())
+    assert "(/evenpeak/prices)" in texts["options"]["step"]["prices"]["description"]
     options = await section(hass, entry, "battery")
     values = options["data_schema"]({})
     done = await hass.config_entries.options.async_configure(options["flow_id"], {**values, "winter_reserve_soc": 40})
@@ -225,7 +235,7 @@ async def test_after_an_update_it_asks_to_reload_the_browser_only_when_wanted(ha
 
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done(wait_background_tasks=True)
-    assert "battery_planner_updated" not in notes(hass)  # a new installation has nothing old
+    assert "evenpeak_updated" not in notes(hass)  # a new installation has nothing old
     assert await hass.config_entries.async_unload(entry.entry_id)
     version = hass_storage[DOMAIN]["data"].pop("version")  # as saved by 0.10.0
     file = tmp_path / DOMAIN / "settings.yaml"
@@ -234,7 +244,7 @@ async def test_after_an_update_it_asks_to_reload_the_browser_only_when_wanted(ha
     file.write_text(text[: text.index("# Notifications about problems")])  # as written by an older version
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done(wait_background_tasks=True)
-    assert "battery_planner_updated" not in notes(hass) and hass.data[DOMAIN].config["tell_update"] is False
+    assert "evenpeak_updated" not in notes(hass) and hass.data[DOMAIN].config["tell_update"] is False
     menu = await hass.config_entries.options.async_init(entry.entry_id)
     await hass.config_entries.options.async_configure(menu["flow_id"], {"next_step_id": "notifications"})
     done = await hass.config_entries.options.async_configure(menu["flow_id"], {"tell_update": True})
@@ -244,12 +254,12 @@ async def test_after_an_update_it_asks_to_reload_the_browser_only_when_wanted(ha
     hass_storage[DOMAIN]["data"].pop("version")
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done(wait_background_tasks=True)
-    assert version in notes(hass).pop("battery_planner_updated")["title"]
+    assert version in notes(hass).pop("evenpeak_updated")["title"]
     assert await hass.config_entries.async_unload(entry.entry_id)
     assert hass_storage[DOMAIN]["data"]["version"] == version
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done(wait_background_tasks=True)
-    assert "battery_planner_updated" not in notes(hass)
+    assert "evenpeak_updated" not in notes(hass)
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
@@ -292,7 +302,7 @@ async def test_machines_from_their_plugs(recorder_mock, hass, aioclient_mock, en
         async_fire_time_changed(hass, dt_util.utcnow())
         await hass.async_block_till_done(wait_background_tasks=True)
         hass.states.async_set(washer, 1900, {"unit_of_measurement": "W", "device_class": "power"}, force_update=True)
-    wash = await (await (await hass_client()).get("/api/battery_planner/laundry")).json()
+    wash = await (await (await hass_client()).get("/api/evenpeak/laundry")).json()
     assert wash["running"] == ["washer"] and wash["words"]["busy"] == ["Pralni stroj dela, konča okoli 10:31."]
     assert "izmerjeno 1 h 30 min" in wash["basis"] and "Sušilec: ocena 2 h 0 min" in wash["basis"]
     assert hass.states.get("sensor.evenpeak_pranje").attributes["dela"].startswith("Pralni stroj dela")
@@ -381,8 +391,8 @@ async def test_file_with_past_hours(recorder_mock, hass, aioclient_mock, entry, 
 
 
 async def test_form_finds_a_plug_by_its_name(hass, entry):
-    from custom_components.battery_planner.settings_file import find_machine
-    from custom_components.battery_planner.const import MACHINE_WORDS
+    from custom_components.evenpeak.settings_file import find_machine
+    from custom_components.evenpeak.const import MACHINE_WORDS
 
     matter = MockConfigEntry(domain="matter")
     matter.add_to_hass(hass)
@@ -479,7 +489,7 @@ async def test_a_person_changes_the_plan(hass, aioclient_mock, entry, hass_clien
     hass.bus.async_listen("call_service", lambda e: calls.append(e.data))
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done(wait_background_tasks=True)
-    url, c = "/api/battery_planner/own", hass.data[DOMAIN]
+    url, c = "/api/evenpeak/own", hass.data[DOMAIN]
     assert (await (await hass_client_no_auth()).post(url, json={"remove": 1})).status == 401
     client = await hass_client()
 
@@ -497,8 +507,8 @@ async def test_a_person_changes_the_plan(hass, aioclient_mock, entry, hass_clien
     assert [p.manual for p in c.plan[:14]] == [False] * 4 + [True] * 8 + [False] * 2
     shown = await (await client.get(url)).json()
     assert [i["kind"] for i in shown["items"]] == ["load", "charge"] and shown["items"][1]["reaches"] == c.plan[11].soc
-    assert (await (await client.get("/api/battery_planner/data")).json())["own"]["items"] == shown["items"]
-    assert (await client.get("/api/battery_planner/laundry")).status == 200
+    assert (await (await client.get("/api/evenpeak/data")).json())["own"]["items"] == shown["items"]
+    assert (await client.get("/api/evenpeak/laundry")).status == 200
 
     assert await hass.config_entries.async_reload(entry.entry_id)  # both are kept
     await hass.async_block_till_done(wait_background_tasks=True)
@@ -542,13 +552,29 @@ async def test_a_sudden_change_gets_a_new_plan_and_a_warning(hass, aioclient_moc
     quick = (folder / "quick-plans-2026-12.csv").read_text().splitlines()
     assert len(quick) == 2 and "House use changed from about" in quick[1]
     assert c.short["late"] and hass.states.get("sensor.evenpeak_battery_warning").state == "too late to charge"
-    assert "simulated battery" in notes(hass)["battery_planner_short"]["message"]
-    assert "not enough time" in (await (await (await hass_client()).get("/api/battery_planner/data")).json())["problem"]
+    assert "simulated battery" in notes(hass)["evenpeak_short"]["message"]
+    assert "not enough time" in (await (await (await hass_client()).get("/api/evenpeak/data")).json())["problem"]
 
     c.sim_soc = 100.0  # solved
     await c.async_replan()
-    assert "battery_planner_short" not in notes(hass) and not c.warning
+    assert "evenpeak_short" not in notes(hass) and not c.warning
     for _ in range(9):
         await minute(5500)
     assert lines() == logged + 1  # one line for the new quarter hour
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.freeze_time("2026-12-28T12:00:30+00:00")
+async def test_a_warning_that_is_taken_back_is_in_the_log(hass, entry, aioclient_mock):
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    c = hass.data[DOMAIN]
+    c.alerts = [{"start": "2026-12-28T18:00:00+00:00", "end": "2026-12-29T08:59:00+00:00", "event": "Severe Wind Warning", "area": "North"}]
+    await c._fetch()  # no answer: the warning stays, and nothing is written
+    assert c.alerts and not list(c.folder.glob("warnings-*"))
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(online.ALERT_URL, text="<feed xmlns='http://www.w3.org/2005/Atom'></feed>")
+    await c._fetch()
+    with (c.folder / "warnings-2026-12.csv").open() as f:
+        row, = csv.DictReader(f)
+    assert not c.alerts and row["what"] == "removed early" and row["start"] == "2026-12-28T19:00+01:00" and row["time"].startswith("2026-12-28T13:00")

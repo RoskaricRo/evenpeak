@@ -15,14 +15,21 @@
           "copilot_charge": "Program 1 Charging",
           "copilot_current": "Battery Grid Charging Current"
         }
+      },
+      "move": {
+        "title": "Move from the old version",
+        "description": "Evenpeak had the technical name battery_planner until version 0.15. Press Submit, and settings, logs, learned data and the history of the sensors come over. The old version is turned off. Its files stay, so you can go back."
       }
+    },
+    "abort": {
+      "controls": "The old version has the working mode control. Set it to rehearse or observe first, and then add Evenpeak again."
     }
   },
   "options": {
     "step": {
       "init": {
         "title": "Settings",
-        "description": "The same settings are in the file battery_planner/settings.yaml in your configuration folder. You can change them here or there. Saving here writes the file again, so your own comments in it are lost.",
+        "description": "The same settings are in the file evenpeak/settings.yaml in your configuration folder. You can change them here or there. Saving here writes the file again, so your own comments in it are lost.",
         "menu_options": {
           "mode": "Working mode",
           "sensors": "Sensors",
@@ -98,7 +105,7 @@
       },
       "prices": {
         "title": "Prices",
-        "description": "## [➜ Open the price table](/battery-prices)\n\nThere you can add and change price lists, dates, times, and import and export prices. You don't need the button below."
+        "description": "## [➜ Open the price table](/evenpeak/prices)\n\nThere you can add and change price lists, dates, times, and import and export prices. You don't need the button below."
       },
       "solar": {
         "title": "Solar panels",

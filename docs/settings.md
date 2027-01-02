@@ -1,6 +1,6 @@
 # Settings
 
-All settings are in `/config/battery_planner/settings.yaml`. The first start writes this file, with everything that was set or found before.
+All settings are in `/config/evenpeak/settings.yaml`. The first start writes this file, with everything that was set or found before.
 
 ## Two ways to change them
 
@@ -49,6 +49,7 @@ If you then save on the settings page, your file is kept as `settings-with-mista
 | `plan-changes-YYYY-MM.csv` | what somebody added with "Change the plan", or removed |
 | `quick-plans-YYYY-MM.csv` | plans that were made at once after a sudden change of house use |
 | `setting-changes-YYYY-MM.csv` | every setting of the inverter that anybody changed |
+| `warnings-YYYY-MM.csv` | each severe weather warning that came, changed, was over, or was removed early (also when it is not severe any more) |
 | `forecast-YYYY-MM.csv` | forecast beside real |
 | `checks-YYYY-MM.csv` | "Did it obey?", one line for each quarter hour |
 | `reports/` | files from the button "Something is wrong", and those saved by itself. The newest 20 and 10 are kept |

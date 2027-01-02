@@ -72,4 +72,4 @@ class Own extends HTMLElement {
   }
   _put(typed) { const f = this.shadowRoot.querySelector("form"); if (f) for (const [k, v] of typed) if (f.elements[k]) f.elements[k].value = v; }
 }
-if (!customElements.get("battery-planner-own")) customElements.define("battery-planner-own", Own);
+if (!customElements.get("evenpeak-own")) customElements.define("evenpeak-own", Own);

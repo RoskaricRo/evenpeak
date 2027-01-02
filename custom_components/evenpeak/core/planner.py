@@ -20,6 +20,7 @@ LEVELS = (0.0, 0.1, 0.2, 0.35, 0.5, 0.7)  # grid caps that are tried, between th
 MANUAL = 100.0  # cents for each % that is missing when a manual charge ends: the person asked for it, so it comes before price
 SOON = 0.05  # cents for each % and quarter hour, so that a manual charge does not wait until the last moment
 KEPT = 5.0  # %. A charge is for the bad weather when the battery then stays at this level until it comes
+SAME = 0.05  # cents. Prices that look the same on the page
 SHORT = 30.0  # cents for each kWh and quarter hour below what a heavy day would need
 
 
@@ -294,6 +295,7 @@ def _finish(plan: list[PlanSlot], prices: list[float], s: Settings) -> None:
         else:
             target = None
         later = prices[i + 1 :]
+        level = plan[i - 1].soc if i else p.soc  # at the start of this slot
         if p.alert:
             p.reason = "Bad weather: fill the battery and keep it full"
         elif p.manual:
@@ -304,8 +306,12 @@ def _finish(plan: list[PlanSlot], prices: list[float], s: Settings) -> None:
             else:
                 p.reason = f"Cheap now ({p.price:.1f} c), needed later at up to {max(later, default=p.price):.1f} c"
         elif p.action == "hold":
-            if max(later[:48], default=0) > p.price:
+            if lowest is not None and lowest >= level - KEPT:
+                p.reason = "Keep the battery full for the bad weather" if level >= 95 else "Keep the battery for the bad weather"
+            elif max(later[:48], default=0) > prices[i] + SAME:
                 p.reason = "Keep the battery for more expensive hours"
+            elif any(x.action == "use" and x.battery_w > 50 and abs(y - prices[i]) < 1 for x, y in zip(plan[i + 1 : i + 17], later)):
+                p.reason = "The battery is not enough for all expensive hours"
             else:
                 p.reason = "Using the battery now would save almost nothing"
         elif p.battery_w < -50:

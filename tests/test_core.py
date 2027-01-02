@@ -7,24 +7,24 @@ from pathlib import Path
 
 import pytest
 
-from custom_components.battery_planner.core import network, online, own
-from custom_components.battery_planner.core.battery import Command, step
-from custom_components.battery_planner.core.changes import Changes
-from custom_components.battery_planner.core.compare import Peaks, Totals, fair_cost
-from custom_components.battery_planner.core.forecast import Forecast, may_be_reduced
-from custom_components.battery_planner.core.history import History
-from custom_components.battery_planner.core.laundry import Hour, advise, words
-from custom_components.battery_planner.core.machines import Machine, find_runs, guess
-from custom_components.battery_planner.core.planner import SLOT, Slot, make_plan
-from custom_components.battery_planner.core.settings import Settings
-from custom_components.battery_planner.core.shortage import sentence, shortage
-from custom_components.battery_planner.core.show import Quarters, heat
-from custom_components.battery_planner.core.sudden import Sudden
-from custom_components.battery_planner.core.prices import compile_lists, from_old
-from custom_components.battery_planner.core.tariff import energy, export_price, grid_limit, price
+from custom_components.evenpeak.core import network, online, own
+from custom_components.evenpeak.core.battery import Command, step
+from custom_components.evenpeak.core.changes import Changes
+from custom_components.evenpeak.core.compare import Peaks, Totals, fair_cost
+from custom_components.evenpeak.core.forecast import Forecast, may_be_reduced
+from custom_components.evenpeak.core.history import History
+from custom_components.evenpeak.core.laundry import Hour, advise, words
+from custom_components.evenpeak.core.machines import Machine, find_runs, guess
+from custom_components.evenpeak.core.planner import SLOT, Slot, PlanSlot, _finish, make_plan
+from custom_components.evenpeak.core.settings import Settings
+from custom_components.evenpeak.core.shortage import sentence, shortage
+from custom_components.evenpeak.core.show import Quarters, heat
+from custom_components.evenpeak.core.sudden import Sudden
+from custom_components.evenpeak.core.prices import compile_lists, from_old
+from custom_components.evenpeak.core.tariff import energy, export_price, grid_limit, price
 
 S = Settings()
-ROOT = Path(__file__).resolve().parents[1] / "custom_components" / "battery_planner"
+ROOT = Path(__file__).resolve().parents[1] / "custom_components" / "evenpeak"
 
 
 def slots(start, count=96, load=800, pv=0, alert=lambda t: False):
@@ -316,6 +316,21 @@ def test_reasons_match_the_battery():
     assert make_plan(21, night, S)[0].reason == "Battery is at its minimum"
 
 
+def test_reasons_of_a_held_battery():
+    # Dear all evening, and the battery has only enough for a part of it
+    def reasons(soc, price, alert=()):
+        plan = [PlanSlot(f"2027-01-13T{18 + i // 4}:{i % 4 * 15:02d}", a, "", round(p, 2), 2000, 0, 0, w, level, i in alert, 3600, 30, False, 0)
+                for i, (a, w, level, p) in enumerate(zip(("hold", "use", "use"), (0, 1900, 1900), soc, price))]
+        _finish(plan, price, S)
+        return plan[0].reason
+
+    assert reasons((50, 47, 44), (26.404, 26.2, 26.2)) == "The battery is not enough for all expensive hours"
+    assert reasons((50, 47, 44), (26.396, 26.404, 26.404)) == "The battery is not enough for all expensive hours"  # rounding is no higher price
+    assert reasons((50, 47, 44), (18, 26, 26)) == "Keep the battery for more expensive hours"
+    assert reasons((50, 47, 44), (26, 18, 18)) == "Using the battery now would save almost nothing"
+    assert reasons((100, 100, 100), (26, 18, 18), (1, 2)) == "Keep the battery full for the bad weather"
+
+
 def test_storm_is_full_before_and_held():
     begin = datetime(2026, 12, 29, 8)
     plan = make_plan(30, slots(datetime(2026, 12, 28, 21), 96, alert=lambda t: begin <= t < begin + timedelta(hours=10)), S)
@@ -432,8 +447,30 @@ def test_forecast_ignores_solar_reduced_by_a_full_battery():
             f.mark_reduced(datetime(2026, 12, d, slot // 4, slot % 4 * 15))
     f.learn(real, date(2026, 12, 11))
     assert f.day_factor == pytest.approx(1) and f.correct(datetime(2026, 12, 11, 14), 3000) == pytest.approx(3000)
-    assert may_be_reduced(100, 0, 0) and may_be_reduced(60, -20, 0)
-    assert not may_be_reduced(100, 1500, 0) and not may_be_reduced(60, 0, -3000)
+    assert may_be_reduced(100, 0, 0, 6000) and may_be_reduced(60, -20, 0, 6000)
+    assert not may_be_reduced(100, 1500, 0, 6000) and not may_be_reduced(60, 0, -3000, 6000)
+    assert not may_be_reduced(100, -3000, 0, 6000)  # the surplus is sold, so the panels give all they can
+    assert may_be_reduced(100, -5900, 0, 6000)  # the export is at its limit
+    assert may_be_reduced(100, -5, 0, 0)  # selling is off
+
+
+def test_marks_of_an_older_version_are_made_again():
+    f = Forecast(days={"2026-12-01": {"48": [1, 1, 1]}}, reduced={"2026-12-01": [48], "2026-12-02": [50]}, panels="p", filled=True)
+    assert f.reduced == {"2026-12-02": [50]} and not f.filled and f.days
+    f.mark_reduced(datetime(2026, 12, 1, 12))
+    f.filled = True
+    again = Forecast(**json.loads(json.dumps(f.as_dict())))
+    assert again.reduced == {"2026-12-01": [48], "2026-12-02": [50]} and again.filled
+
+
+def test_a_correction_that_made_it_worse_is_not_used():
+    f, real = make_days(lambda d, slot, w: w * (0.6 if d <= 7 else 1.3), days=10)  # other than before
+    f.learn(real, date(2026, 12, 11))
+    assert not f.better and f.days_used == 10
+    assert f.correct(datetime(2026, 12, 11, 12), 4000) == 4000
+    f, real = make_days(lambda d, slot, w: w * 0.6, days=10)
+    f.learn(real, date(2026, 12, 11))
+    assert f.better and f.correct(datetime(2026, 12, 11, 12), 4000) < 3000
 
 
 def test_forecast_keeps_the_first_one_and_forgets_other_panels():
@@ -638,7 +675,7 @@ def test_warning_says_when_more_charging_would_not_pay():
 
 
 def test_lost_readings_are_counted_and_only_a_long_gap_is_major():
-    from custom_components.battery_planner.core.health import Health
+    from custom_components.evenpeak.core.health import Health
 
     t = datetime.fromisoformat("2027-01-13T12:00:00+01:00")
     h, m = Health(), lambda i: t + timedelta(minutes=i)
@@ -664,7 +701,7 @@ def test_lost_readings_are_counted_and_only_a_long_gap_is_major():
 
 
 def test_never_a_reading_after_a_start_is_a_gap_too():
-    from custom_components.battery_planner.core.health import Health
+    from custom_components.evenpeak.core.health import Health
 
     h, t = Health(), datetime.fromisoformat("2027-01-13T12:00:00+01:00")
     for i in range(25):
@@ -673,7 +710,7 @@ def test_never_a_reading_after_a_start_is_a_gap_too():
 
 
 def test_counters_of_the_proxy():
-    from custom_components.battery_planner.core.health import Health
+    from custom_components.evenpeak.core.health import Health
 
     h, t = Health(), datetime.fromisoformat("2027-01-13T12:00:00+01:00")
     status = {"started": 100, "failed_tries": 9, "read_errors": 4, "write_errors": 0, "writes_refused": 1}
@@ -692,7 +729,7 @@ def test_counters_of_the_proxy():
 
 
 def test_which_settings_matter_when_somebody_else_changes_them():
-    from custom_components.battery_planner.core.changes import important
+    from custom_components.evenpeak.core.changes import important
 
     for name, new, matters in (
         ("Grid Peak shaving", "off", True), ("Grid Peak shaving", "3600", False), ("Battery Grid Charging", "off", True),
@@ -701,3 +738,23 @@ def test_which_settings_matter_when_somebody_else_changes_them():
         ("Battery Max Charging Current", "1", True), ("Export Surplus", "on", True), ("Generator Charging", "on", False), ("Beep", "on", False),
     ):
         assert important({"setting": name, "new": new}) is matters, name
+
+
+def test_the_log_of_warnings_says_what_changed():
+    zone = timezone(timedelta(hours=1))
+    now = datetime(2027, 1, 15, 12, tzinfo=zone)
+
+    def w(start, end, event="Wind", severity="severe"):
+        return {"start": f"2027-01-{start}:00:00+00:00", "end": f"2027-01-{end}:00:00+00:00", "event": event, "area": "North", "severity": severity}
+
+    what = lambda old, new: [(r["what"], r["event"]) for r in online.changes(old, new, now)]
+    a = w("15T18", "16T08")
+    assert what([], [a]) == [("new", "Wind")] and what([a], [dict(a)]) == [] and what([], [a, a]) == [("new", "Wind")]
+    assert what([a], []) == [("removed early", "Wind")]
+    assert what([w("14T18", "15T08")], []) == [("over", "Wind")]
+    row = online.changes([a], [w("15T20", "16T10")], now)[0]
+    assert row["what"] == "changed" and row["start"] == "2027-01-15T21:00+01:00" and row["old_start"] == "2027-01-15T19:00+01:00"
+    assert what([a], [w("15T18", "16T08", severity="extreme")]) == [("changed", "Wind")]
+    assert what([a], [w("17T18", "18T08"), a]) == [("new", "Wind")]  # one for another day
+    assert sorted(what([a], [w("15T18", "16T08", "Snow")])) == [("new", "Snow"), ("removed early", "Wind")]
+    assert what([{k: v for k, v in a.items() if k != "severity"}], [a]) == []  # saved by an older version
