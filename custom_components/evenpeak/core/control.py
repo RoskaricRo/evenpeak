@@ -19,6 +19,13 @@ NAMES = {
 }
 
 
+STEPS = (  # the first days: a person presses Next step when the one before worked
+    ("only the grid limit", ("limit",)),
+    ("the grid limit and the battery level", ("limit", "level")),
+    ("all four settings, also charging from the grid", tuple(NAMES)),
+)
+
+
 def _stay(level: float, have: float) -> int:
     """The level that the inverter has when it is near enough, else the next full step."""
     return int(have) if level <= have <= level + NEAR else int(min(100, ceil(level / NEAR) * NEAR))
@@ -67,11 +74,12 @@ def steps(have: dict, want: dict) -> list[tuple[str, object, object]]:
 class Watch:
     """Remembers what was written, and sees when the inverter has something else."""
 
-    def __init__(self, expected: dict | None = None, wrote: str | None = None, paused: str = "", day: str = "", count: int = 0) -> None:
+    def __init__(self, expected: dict | None = None, wrote: str | None = None, paused: str = "", day: str = "", count: int = 0, step: int = 1) -> None:
         self.expected: dict = expected or {}
         self.wrote = wrote
         self.paused = paused  # why nothing is written until a person says so
         self.day, self.count = day, count
+        self.step = min(len(STEPS), max(1, step))  # of the first days
 
     def note(self, now: datetime, key: str, value) -> None:
         self.expected[key] = value
@@ -99,4 +107,4 @@ class Watch:
         self.paused, self.expected, self.wrote, self.count = "", {}, None, 0
 
     def as_dict(self) -> dict:
-        return {"expected": self.expected, "wrote": self.wrote, "paused": self.paused, "day": self.day, "count": self.count}
+        return {"expected": self.expected, "wrote": self.wrote, "paused": self.paused, "day": self.day, "count": self.count, "step": self.step}

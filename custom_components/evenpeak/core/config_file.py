@@ -8,7 +8,7 @@ from difflib import get_close_matches
 
 import yaml
 
-from . import prices
+from . import prices, suppliers
 from .online import EVENTS, parse_panels
 from .prices import EXAMPLE
 from .settings import Settings
@@ -42,6 +42,10 @@ SECTIONS = {
     "prices": "Price lists of your energy supplier, in EUR per kWh without VAT. import: what you pay. export: what you get.\n"
     "# from and to: month-day for every year, or year-month-day. A list with years goes before a list for every year.\n"
     "# Network prices are built in and are added by the program. The page Prices in Home Assistant changes the same lists.",
+    "compare": "Other suppliers, to see what the same days would have cost there. Fees in EUR per month without VAT.\n"
+    "# A fee or an export price that you do not know yet: null. It counts as 0, and the page says so.\n"
+    "# Easier: the page Prices in Home Assistant.",
+    "selling": "For March to October. In winter nothing is sold from the battery. Only planned and compared for now: with mode: control it is not used.",
     "solar": "One line for each roof side. Direction is a compass direction: 90 east, 180 south, 270 west.",
     "weather": "Needs internet. Without it the plan still works.",
     "washing": "For the page with the traffic light.",
@@ -80,6 +84,12 @@ FIELDS = (
     _setting("battery", "wear_cents_per_kwh", "wear_cents_per_kwh", "avoids using the battery for almost no gain", 0, 50),
     _setting("battery", "extra_house_use", "load_safety_percent", "%, plan for a little more than expected", 0, 100),
     Field("prices", "", "prices", "prices", EXAMPLE, ""),
+    Field("compare", "own_monthly_fee", "own_fee", "amount", 0.0, "what your present supplier takes each month", 0, 200),
+    Field("compare", "suppliers", "suppliers", "suppliers", [], ""),
+    _setting("selling", "evening", "sell_evening", "sell from the battery, at the best price, what the night does not need", 0, 1, "yes"),
+    _setting("selling", "sun_first", "sell_sun_first", "sell the morning sun while its price is good, and fill the battery from the sun later", 0, 1, "yes"),
+    _setting("selling", "keep_for_night", "keep_for_night_percent", "% of the battery, kept on top of what the night is expected to need", 0, 80),
+    _setting("selling", "trust_in_sun", "sun_trust_percent", "%, so much of the expected sun must be enough to fill the battery later", 10, 100),
     Field("solar", "panels", "panels", "panels", "", "with panels, your approximate location (about 1 km) is sent to open-meteo.com"),
     Field("weather", "entity", "weather_entity", "weather", "auto", 'for the picture on Energy view. auto: find one, "": no weather'),
     Field("weather", "warnings", "use_alerts", "yes", True, "fill the battery before severe weather (MeteoAlarm, Slovenia)"),
@@ -152,6 +162,8 @@ def check(field: Field, value):
                 raise ValueError(f"{sorted(map(str, wrong))[0]} is not known")
             value = prices.from_old({prices.OLD_NAMES[k]: v for k, v in value.items()})
         return prices.normal(value)
+    if kind == "suppliers":
+        return suppliers.check(value)
     value = "" if value is None else value
     if not isinstance(value, str):
         raise ValueError("must be a text")
@@ -224,6 +236,10 @@ def _show(field: Field, value) -> str:
     return value if field.kind == "mode" else json.dumps(value or "", ensure_ascii=False)
 
 
+def _known(value: float | None) -> str:
+    return "null" if value is None else f"{value:.10g}"
+
+
 def _show_prices(lists: list[dict]) -> list[str]:
     out = []
     for p in lists:
@@ -231,7 +247,7 @@ def _show_prices(lists: list[dict]) -> list[str]:
             f"  - name: {json.dumps(p['name'], ensure_ascii=False)}", f'    from: "{p["from"]}"', f'    to: "{p["to"]}"',
             f"    vat_percent: {p['vat_percent']:.10g}", "    times:",
         ]
-        out += [f'      - {{from: "{t["from"]}", to: "{t["to"]}", import: {t["import"]:.10g}, export: {t["export"]:.10g}}}' for t in p["times"]]
+        out += [f'      - {{from: "{t["from"]}", to: "{t["to"]}", import: {t["import"]:.10g}, export: {_known(t["export"])}}}' for t in p["times"]]
     return out
 
 
@@ -259,6 +275,16 @@ def dump(flat: dict) -> str:
             value, comment = flat.get(f.key, f.default), f"  # {f.note}" if f.note else ""
             if f.kind == "prices":
                 out += _show_prices(value)
+                continue
+            if f.kind == "suppliers":
+                out.append(f"{indent}{f.name}:{'' if value else ' []'}")
+                for one in value or []:
+                    out += [f"{indent}  - name: {json.dumps(one['name'], ensure_ascii=False)}", f"{indent}    monthly_fee: {_known(one['monthly_fee'])}"]
+                    if market := one.get("market"):
+                        out.append(f"{indent}    market: {{sensor: {market['sensor']}, step_minutes: {market['step_minutes']}, import_extra: {market['import_extra']:.10g}, export_extra: {_known(market['export_extra'])}, vat_percent: {market['vat_percent']:.10g}}}")
+                        continue
+                    out.append(f"{indent}    prices:")
+                    out += [f"{indent}    {line}" for line in _show_prices(one["prices"])]
                 continue
             if f.kind != "panels":
                 out.append(f"{indent}{f.name}: {_show(f, value)}{comment}")

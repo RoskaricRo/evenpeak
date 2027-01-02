@@ -8,6 +8,7 @@ from math import inf
 
 from .battery import Command, step
 from .network import billed_kw, block, power_cost, power_price
+from .selling import Chance, chances
 from .settings import Settings
 from .tariff import battery_floor, export_price, grid_charge_allowed, grid_limit, price
 
@@ -37,7 +38,7 @@ class Slot:
 @dataclass
 class PlanSlot:
     start: str
-    action: str  # charge, hold or use
+    action: str  # charge, hold, use, sell (from the battery) or sun (sell the sun, the battery waits)
     reason: str
     price: float
     load_w: float
@@ -53,9 +54,10 @@ class PlanSlot:
     block: int = 0  # time block of the network charge
     manual: bool = False  # a person asked for this charge
     extra_w: float = 0.0  # part of load_w that a person added
+    sell_w: float = 0.0  # from the battery to the grid
 
     def command(self) -> Command:
-        return Command(self.grid_limit_w, self.target_soc, self.grid_charge, self.grid_charge_current)
+        return Command(self.grid_limit_w, self.target_soc, self.grid_charge, self.grid_charge_current, self.sell_w, self.action != "sun")
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -71,6 +73,8 @@ def _command(action: tuple[str, int], soc: float, limit: float, floor: float, ch
         return Command(limit, 100.0 if charge_to is None else max(charge_to, soc), True, amps)
     if kind == "hold":
         return Command(limit, max(floor, soc), False, 0)
+    if kind == "sun":
+        return Command(limit, floor, False, 0, 0, False)
     return Command(limit, floor, False, 0)
 
 
@@ -90,7 +94,9 @@ def make_plan(
         return []
     base = [grid_limit(x.start, s) for x in slots]
     if not s.power_charge:
-        return _search(soc, slots, s, base, [0.0] * len(slots), {}, before=before)[1]
+        plan = _search(soc, slots, s, base, [0.0] * len(slots), {}, before=before)[1]
+        chance = chances(slots, plan, s)
+        return _search(soc, slots, s, base, [0.0] * len(slots), {}, before=before, chance=chance)[1] if chance else plan
     peaks = peaks or {}
     blocks = [block(x.start) for x in slots]
     months = {}  # month: (year, number, share of the month's price that this plan has to earn back)
@@ -144,7 +150,13 @@ def make_plan(
     levels = [low + (top - low) * f for f in LEVELS] + [top] if top > low else [top]
     dear = min(levels, key=lambda level: total(level, top))
     other = min(levels, key=lambda level: total(dear, level))
-    return tried[limits(dear, other)][1]
+    chosen = limits(dear, other)
+    plan = tried[chosen][1]
+    # The plan for the house comes first. Only then a second look: what can be sold without buying more for it?
+    chance = chances(slots, plan, s)
+    if chance:
+        return _search(soc, slots, s, list(chosen), extra, {}, _needs(slots, s, chosen, past or []), before, chance)[1]
+    return plan
 
 
 def _needs(slots: list[Slot], s: Settings, limits: tuple[float, ...], past: list[list[float | None]]) -> list[float]:
@@ -167,7 +179,7 @@ def _needs(slots: list[Slot], s: Settings, limits: tuple[float, ...], past: list
 
 def _search(
     soc: float, slots: list[Slot], s: Settings, limits: list[float], extra: list[float], tables: dict,
-    needs: list[float] | None = None, before: str = "",
+    needs: list[float] | None = None, before: str = "", chance: list[Chance] | None = None,
 ) -> tuple[float, list[PlanSlot]]:
     """Cheapest plan under fixed grid limits, and its cost. `extra` is the price of each watt above the limit."""
     prices = [price(x.start, s) for x in slots]
@@ -186,6 +198,8 @@ def _search(
     last = [m and (i + 1 == len(slots) or slots[i + 1].charge_to != slots[i].charge_to) for i, m in enumerate(manual)]
 
     def command(i: int, soc_now: float, action: tuple[str, int]) -> Command:
+        if action[0] == "sell":
+            return Command(limits[i], max(floors[i], chance[i].keep), False, 0, action[1])
         return _command(action, soc_now, limits[i], floors[i], slots[i].charge_to if manual[i] else None)
 
     def actions(i: int) -> list[tuple[str, int]]:
@@ -193,7 +207,11 @@ def _search(
             return [("charge", a) for a in currents]
         out = [("use", 0), ("hold", 0)]
         if slots[i].alert or grid_charge_allowed(slots[i].start, s):
-            out += [("charge", a) for a in currents]
+            out += [("charge", a) for a in currents if not chance or a <= chance[i].amps]
+        if chance:
+            out += [("sell", w) for w in chance[i].watts]
+            if chance[i].sun:
+                out.append(("sun", 0))
         return out
 
     def slot_cost(i: int, soc_now: float, action: tuple[str, int]) -> tuple[float, float]:
@@ -206,6 +224,8 @@ def _search(
         if action[0] == "charge":
             # Same idle loss as holding, so a tiny current is no trick to save it. Equal cost: gentler current.
             cost += s.held_overhead_w / 4000 * prices[i] + 0.0005 * action[1]
+        if action[0] == "sell":
+            cost += s.held_overhead_w / 4000 * prices[i] + STEADY  # also no trick, and not for a small gain
         if manual[i]:
             cost += max(0.0, x.charge_to - r.soc) * (MANUAL if last[i] else SOON)
         if (x.start.hour, x.start.minute) == (21, 0):
@@ -270,7 +290,7 @@ def _search(
                 x.start.isoformat(), action[0], "", round(prices[i], 2), round(x.load_w), round(x.pv_w),
                 round(r.grid_w - r.unused_solar_w), round(r.battery_w), round(r.soc, 1), x.alert, cmd.grid_limit_w,
                 round(cmd.target_soc, 1), cmd.grid_charge, cmd.grid_charge_current, block(x.start),
-                manual[i], x.extra_w,
+                manual[i], x.extra_w, cmd.sell_w,
             )
         )
         now = r.soc
@@ -305,6 +325,10 @@ def _finish(plan: list[PlanSlot], prices: list[float], s: Settings) -> None:
                 p.reason = "Bad weather is coming: charge before it starts"
             else:
                 p.reason = f"Cheap now ({p.price:.1f} c), needed later at up to {max(later, default=p.price):.1f} c"
+        elif p.action == "sell":
+            p.reason = f"Sell what the night does not need, down to {p.target_soc:.0f} %"
+        elif p.action == "sun":
+            p.reason = "Sell the sun now. There is enough sun later to fill the battery"
         elif p.action == "hold":
             if lowest is not None and lowest >= level - KEPT:
                 p.reason = "Keep the battery full for the bad weather" if level >= 95 else "Keep the battery for the bad weather"

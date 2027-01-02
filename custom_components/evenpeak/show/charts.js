@@ -9,7 +9,7 @@ export function model(day) {
     const v = s?.real || s?.plan; if (!s) return { has: false };
     const [pv, load, grid, bat, soc] = v || [];
     return {
-      has: !!v, p: !s.real, real: !!s.real, price: s.price, fc: s.solar == null ? null : s.solar / 1000, soc: s.real ? soc : null, sim: s.sim ?? s.plan?.[4] ?? null,
+      has: !!v, p: !s.real, real: !!s.real, price: s.price, fc: s.solar == null ? null : s.solar / 1000, hfc: s.house == null ? null : s.house / 1000, soc: s.real ? soc : null, sim: s.sim ?? s.plan?.[4] ?? null,
       ...(v ? { pv: pv / 1000, load: load / 1000, grid: Math.max(0, grid) / 1000, sell: Math.max(0, -grid) / 1000, give: Math.max(0, bat) / 1000, store: Math.max(0, -bat) / 1000 } : {}),
     };
   });
@@ -46,7 +46,8 @@ export class Charts {
   // d: the server's answer. day: -1, 0 or 1. now: hours with a fraction.
   draw(d, day, now) {
     this.small = this.$("a").clientWidth < 640; this.day = day; this.at = now * 4; this.D = model(d.days[day + 1]);
-    this.balance(); this.solar(d.miss); this.battery(); this.energy(); this.peaks(d); this.heat(d.heat);
+    this.balance(); this.against({ id: "b", color: "sun", real: (r) => r.pv, fc: (r) => r.fc, word: "made" }, d.miss);
+    this.against({ id: "u", color: "use", real: (r) => r.load, fc: (r) => r.hfc, word: "used", note: "The forecast is the one from midnight." }, d.house_miss); this.battery(); this.energy(); this.peaks(d); this.heat(d.heat);
   }
 
   // One pointer shows the same quarter hour in all three time graphs
@@ -81,20 +82,22 @@ export class Charts {
     this.hover("a", X, L, R, T, B, (i) => { const r = D[i]; return r.has && [`<b>${clock(i)}</b>${r.p ? " our plan, simulated" : ""}${line("sun", "Sun", r.pv)}${line("grid", "From the grid", r.grid)}${line("bat", "From the battery", r.give)}${line("use", "House", r.load)}${line("bat", "Into the battery", r.store)}${line("grid", "Sold", r.sell)}`, []]; });
   }
 
-  solar(miss) {
-    const { D } = this, H = 260, [s, W] = this.begin("b", H), L = 28, R = 6, T = 24, B = H - 28, X = (i) => L + (i / N) * (W - L - R);
-    const m = miss ?? 0, top = Math.max(1, ...D.map((r) => Math.max(r.real ? r.pv : 0, (r.fc || 0) * (1 + m)))) * 1.08, Y = (v) => B - (v / top) * (B - T);
-    let o = `<defs>${grad("gs", "sun", .95, .2)}</defs>`;
+  // Forecast beside real, once for the sun and once for the house. `c`: letter of the graph, colour, both values, words.
+  against(c, miss) {
+    const { D } = this, { id, color, real, fc } = c, H = 260, [s, W] = this.begin(id, H), L = 28, R = 6, T = 24, B = H - 28, X = (i) => L + (i / N) * (W - L - R);
+    const m = miss ?? 0, top = Math.max(1, ...D.map((r) => Math.max(r.real ? real(r) : 0, (fc(r) || 0) * (1 + m)))) * 1.08, Y = (v) => B - (v / top) * (B - T);
+    let o = `<defs>${grad("g" + id + "s", color, .95, .2)}</defs>`;
     for (const v of ticks(top)) o += `<path d="M${L} ${Y(v)}H${W - R}" stroke="var(--line)"/><text x="${L - 7}" y="${Y(v) + 4}" text-anchor="end">${v}</text>`;
-    const P = (a, b, f) => { const l = slots(a, b).map((i) => Y(f(D[i]))), xs = wide(X, a, b); return [l[0], ...l, l.at(-1)].map((y, i) => [xs[i], y]); }, known = runs(D, (r) => r.fc != null);
-    if (miss != null) for (const [a, b] of known) o += `<path d="${band(P(a, b, (r) => r.fc * (1 + m)), P(a, b, (r) => r.fc * (1 - m)))}" fill="var(--ink)" opacity=".12"/>`;
-    for (const [a, b] of runs(D, (r) => r.real)) { const p = P(a, b, (r) => r.pv); o += `<path d="${band(p, p.map(([x]) => [x, B]))}" fill="url(#gs)"/><path d="${curve(p)}" fill="none" stroke="var(--sun)" stroke-width="2.5"/>`; }
-    for (const [a, b] of known) o += `<path d="${curve(P(a, b, (r) => r.fc))}" fill="none" stroke="var(--ink)" stroke-width="2" stroke-dasharray="6 5"/>`;
+    const P = (a, b, f) => { const l = slots(a, b).map((i) => Y(f(D[i]))), xs = wide(X, a, b); return [l[0], ...l, l.at(-1)].map((y, i) => [xs[i], y]); }, known = runs(D, (r) => fc(r) != null);
+    if (miss != null) for (const [a, b] of known) o += `<path d="${band(P(a, b, (r) => fc(r) * (1 + m)), P(a, b, (r) => fc(r) * (1 - m)))}" fill="var(--ink)" opacity=".12"/>`;
+    for (const [a, b] of runs(D, (r) => r.real)) { const p = P(a, b, real); o += `<path d="${band(p, p.map(([x]) => [x, B]))}" fill="url(#g${id}s)"/><path d="${curve(p)}" fill="none" stroke="var(--${color})" stroke-width="2.5"/>`; }
+    for (const [a, b] of known) o += `<path d="${curve(P(a, b, fc))}" fill="none" stroke="var(--ink)" stroke-width="2" stroke-dasharray="6 5"/>`;
     o += hours(X, H - 6, W); if (!this.day) o += nowLine(X(this.at), T - 2, B); s.innerHTML = o;
-    const both = D.filter((r) => r.real && r.fc != null), made = sum(D, (r) => r.real && r.pv);
-    this.$("bt").textContent = this.day > 0 ? `${k(sum(D, (r) => r.fc))} kWh expected.` : both.length ? `${k(sum(both, (r) => r.pv))} kWh made, ${k(sum(both, (r) => r.fc))} kWh expected ${this.day ? "in the same hours" : "until now"}.` : `${k(made)} kWh made. No forecast was saved for these hours.`;
-    this.$("bm").hidden = miss == null; this.$("bn").textContent = miss == null ? "The usual miss is shown when there are three full days to learn from." : `Usual miss for a whole day: ${k(m * 100, 0)} %.`;
-    this.hover("b", X, L, R, T, B, (i) => { const r = D[i]; if (r.fc == null && !r.real) return null; return [`<b>${clock(i)}</b>${r.real ? row("sun", "Real", k(r.pv) + " kW") : ""}${r.fc != null ? row("ink", "Forecast", k(r.fc) + " kW") : ""}`, [...(r.real ? [[Y(r.pv), "sun"]] : []), ...(r.fc != null ? [[Y(r.fc), "ink"]] : [])]]; });
+    const both = D.filter((r) => r.real && fc(r) != null), made = sum(D, (r) => r.real && real(r));
+    this.$(id + "t").textContent = this.day > 0 ? `${k(sum(D, fc))} kWh expected.` : both.length ? `${k(sum(both, real))} kWh ${c.word}, ${k(sum(both, fc))} kWh expected ${this.day ? "in the same hours" : "until now"}.` : `${k(made)} kWh ${c.word}. No forecast was saved for these hours.`;
+    this.$(id + "m").hidden = miss == null; this.$(id + "n").textContent = miss == null ? "The usual miss is shown when there are three full days to learn from." : `Usual miss for a whole day: ${k(m * 100, 0)} %.`;
+    if (c.note && this.day < 1) this.$(id + "n").textContent += ` ${c.note}`;
+    this.hover(id, X, L, R, T, B, (i) => { const r = D[i]; if (fc(r) == null && !r.real) return null; return [`<b>${clock(i)}</b>${r.real ? row(color, "Real", k(real(r)) + " kW") : ""}${fc(r) != null ? row("ink", "Forecast", k(fc(r)) + " kW") : ""}`, [...(r.real ? [[Y(real(r)), color]] : []), ...(fc(r) != null ? [[Y(fc(r)), "ink"]] : [])]]; });
   }
 
   battery() {

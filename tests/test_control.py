@@ -9,6 +9,7 @@ from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
 from custom_components.evenpeak.const import DOMAIN, GUESSES, MEASUREMENTS
+from custom_components.evenpeak.core.control import Watch
 from custom_components.evenpeak.core.config_file import defaults, dump, parse
 
 from test_home_assistant import entry, house, section, set_states  # noqa: F401 - the fixture
@@ -48,7 +49,8 @@ class Inverter:
 
 
 @pytest.fixture
-async def inverter(hass, entry, freezer, tmp_path):  # noqa: F811
+async def inverter(hass, entry, freezer, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(Watch.__init__, "__defaults__", (None, None, "", "", 0, 3))  # after the first days
     freezer.move_to(START)
     set_states(hass, soc=40)
     return Inverter(hass)
@@ -355,3 +357,37 @@ async def test_an_important_setting_that_somebody_changed(hass, entry, inverter,
     else:  # another controller works there, so changes are normal
         assert "evenpeak_foreign" not in notes(hass)
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_the_first_days_go_step_by_step(hass, entry, inverter, freezer, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.undo()
+    settings(tmp_path, sell_evening=True)
+    hass.states.async_set(f"select.{P}program_4_charging", "Grid", {"options": ["Disabled", "Grid"]})
+    c = await start(hass, entry)
+    button = "button.evenpeak_next_step"
+    await c.async_set_storm(True)  # the plan wants all four settings
+    await minutes(hass, freezer, 3)
+    # Nobody would stop this charging, so nothing is written at all
+    assert inverter.writes == [] and "must be Disabled" in c.writer.sentence and hass.states.get(button).state == "unavailable"
+    assert not c.settings.sell_evening  # control can't sell
+
+    hass.states.async_set(f"select.{P}program_4_charging", "Disabled", {"options": ["Disabled", "Grid"]})
+    await minutes(hass, freezer, 17)
+    assert {n for n, _ in inverter.writes} <= {"grid_peak_shaving"} and "Step 1 of 3" in c.page_data()["subtitle"]
+    assert hass.states.get(button).state != "unavailable"
+
+    async def press():
+        inverter.writes.clear()
+        await hass.services.async_call("button", "press", {"entity_id": button}, blocking=True)
+        await minutes(hass, freezer, 17)
+        return {n for n, _ in inverter.writes if n != "grid_peak_shaving"}
+
+    assert await press() == {f"program_{n}_soc" for n in range(1, 7)}
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    c = hass.data[DOMAIN]
+    assert "Step 2 of 3" in c.page_data()["subtitle"]  # remembered
+    c.storm = True
+    await minutes(hass, freezer, 2)
+    assert await press() >= {f"program_{n}_charging" for n in range(1, 7)}
+    assert "Step" not in c.page_data()["subtitle"] and hass.states.get(button).state == "unavailable"

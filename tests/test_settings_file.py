@@ -62,8 +62,8 @@ def test_the_example_in_the_documentation_is_up_to_date():
     here = Path(__file__).parents[1] / "custom_components" / "evenpeak"
     words = json.loads((here / "strings.json").read_text(encoding="utf-8"))
     assert words == json.loads((here / "translations" / "en.json").read_text(encoding="utf-8"))
-    for f in FIELDS:  # every setting is on the settings page
-        assert f.kind == "prices" or words["options"]["step"][f.section]["data"][f.key]
+    for f in FIELDS:  # every setting is on the settings page, or on the page Prices
+        assert f.section in ("prices", "compare") or words["options"]["step"][f.section]["data"][f.key]
 
 
 def test_old_settings_that_no_longer_fit_become_defaults():

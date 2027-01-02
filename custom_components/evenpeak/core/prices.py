@@ -51,13 +51,20 @@ def missing(lists: tuple[PriceList, ...], day: date) -> bool:
 
 
 def usual(lists: tuple[PriceList, ...]) -> float:
-    """The import price with VAT that is valid for most hours of the lists."""
+    """The import price with VAT that is valid for most hours of the lists. With market prices: the one in the middle."""
     hours: dict[float, int] = {}
     for p in lists:
         for (start, buy, _), end in zip(p.times, [*(t[0] for t in p.times[1:]), DAY]):
             gross = buy * (1 + p.vat_percent / 100)
             hours[gross] = hours.get(gross, 0) + end - start
-    return max(hours, key=hours.get)
+    most, total = max(hours, key=hours.get), sum(hours.values())
+    if hours[most] * 4 < total:
+        half = 0
+        for most in sorted(hours):
+            half += hours[most]
+            if half * 2 >= total:
+                break
+    return most
 
 
 # Reading what a person wrote ------------------------------------------------------------
@@ -117,8 +124,11 @@ def _keys(value, needed: set[str], what: str) -> None:
         raise ValueError(f"{sorted(map(str, more))[0]} is not known")
 
 
-def normal(value) -> list[dict]:
-    """Checks all lists and gives them back in one clean form, ready for the file. ValueError says what is wrong."""
+def normal(value, unknown: bool = False) -> list[dict]:
+    """Checks all lists and gives them back in one clean form, ready for the file. ValueError says what is wrong.
+
+    `unknown`: an export price may be None, because a person does not know it yet. Only for the comparison.
+    """
     if not isinstance(value, list) or not value:
         raise ValueError("at least one price list is needed")
     out = []
@@ -146,7 +156,7 @@ def normal(value) -> list[dict]:
                     raise ValueError(f"the time from {_show_clock(a)} must end later than it starts")
                 end = b
                 euro = " euro per kWh, for example 0.1299"
-                times.append({"from": _show_clock(a), "to": _show_clock(b), "import": _number(row["import"], -2, 2, euro), "export": _number(row["export"], -2, 2, euro)})
+                times.append({"from": _show_clock(a), "to": _show_clock(b), "import": _number(row["import"], -2, 2, euro), "export": None if unknown and row["export"] is None else _number(row["export"], -2, 2, euro)})
             if end != DAY:
                 raise ValueError(f"the times end at {_show_clock(end)}, but they must go on until 24:00")
         except ValueError as err:
@@ -171,7 +181,7 @@ def compile_lists(value: list[dict]) -> tuple[PriceList, ...]:
     """The checked lists, as the planner uses them."""
     return tuple(
         PriceList(p["name"], _day(p["from"]), _day(p["to"]), p["vat_percent"], tuple(
-            (_clock(t["from"]), round(t["import"] * 100, 6), round(t["export"] * 100, 6)) for t in p["times"]
+            (_clock(t["from"]), round(t["import"] * 100, 6), round((t["export"] or 0) * 100, 6)) for t in p["times"]
         ))
         for p in value
     )

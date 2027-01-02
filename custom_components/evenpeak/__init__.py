@@ -15,10 +15,11 @@ from . import move, pages
 from .const import DOMAIN, PLATFORMS
 from .coordinator import PlannerCoordinator
 from .core import report
+from .core.config_file import KNOWN, check
 from .core.prices import choose, compile_lists, normal
 from .settings_file import async_load, async_present, backup, path_of, write
 
-VERSION = "0.16.0"
+VERSION = "0.18.0"
 
 
 class DataView(HomeAssistantView):
@@ -61,6 +62,19 @@ class LaundryView(DataView):
         if coordinator is None:
             return self.json_message("Evenpeak is not running", 503)
         return self.json(coordinator.laundry_data())
+
+
+class CompareView(DataView):
+    """What other suppliers would cost, and the plan with their prices."""
+
+    url = "/api/evenpeak/compare"
+    name = "api:evenpeak:compare"
+
+    async def get(self, request):
+        coordinator = self.hass.data.get(DOMAIN)
+        if coordinator is None:
+            return self.json_message("Evenpeak is not running", 503)
+        return self.json({**await coordinator.compared(), "admin": request["hass_user"].is_admin})
 
 
 class OwnView(DataView):
@@ -182,18 +196,23 @@ class PricesView(DataView):
         if (entry := self._entry(request)) is None:
             return self.json_message("Only for administrators", 403)
         now = dt_util.now()
-        lists = (await async_present(self.hass, entry))["prices"]
+        flat = await async_present(self.hass, entry)
+        lists = flat["prices"]
         used = compile_lists(lists)
-        return self.json({"lists": lists, "now": now.strftime("%H:%M"), "used": used.index(choose(used, now.date()))})
+        coordinator = self.hass.data.get(DOMAIN)
+        sensors = coordinator.market_sensors() if coordinator else []
+        return self.json({"fee": flat["own_fee"], "suppliers": flat["suppliers"], "sensors": sensors, "lists": lists, "now": now.strftime("%H:%M"), "used": used.index(choose(used, now.date()))})
 
     async def post(self, request):
         if (entry := self._entry(request)) is None:
             return self.json_message("Only for administrators", 403)
         try:
-            lists = normal((await request.json())["lists"])
+            asked = await request.json()
+            lists = normal(asked["lists"])
+            more = {KNOWN["compare", k].key: check(KNOWN["compare", k], asked[short]) for k, short in (("own_monthly_fee", "fee"), ("suppliers", "suppliers")) if short in asked}
         except (ValueError, KeyError, TypeError) as err:
             return self.json({"wrong": str(err)})
-        flat = {**await async_present(self.hass, entry), "prices": lists}
+        flat = {**await async_present(self.hass, entry), "prices": lists, **more}
         await self.hass.async_add_executor_job(write, path_of(self.hass), flat)
         self.hass.config_entries.async_update_entry(entry, options=backup(flat))  # starts again with the new prices
         return self.json({"wrong": ""})
@@ -222,6 +241,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.http.register_view(DataView(hass))
         hass.http.register_view(ShowView(hass))
         hass.http.register_view(LaundryView(hass))
+        hass.http.register_view(CompareView(hass))
         hass.http.register_view(PricesView(hass))
         hass.http.register_view(OwnView(hass))
         hass.http.register_view(ReportsView(hass))

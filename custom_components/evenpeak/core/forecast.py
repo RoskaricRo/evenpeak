@@ -146,6 +146,16 @@ class Forecast:
                 shares.append(abs(sum(p for _, p in both) / 4000 - expected) / expected)
         return min(0.9, sum(shares) / len(shares)) if len(shares) >= MIN_DAYS else None
 
+    def usual_house_miss(self, real: dict[str, dict[int, list[float]]]) -> float | None:
+        """The same for the house use of a whole day."""
+        shares = []
+        for name, slots in self.days.items():
+            both = [(v[HOUSE], real[name][k][0]) for k, v in slots.items() if v[HOUSE] is not None and k in real.get(name, {})]
+            expected = sum(f for f, _ in both)
+            if len(both) >= 92 and expected > 0 and name < max(self.days):
+                shares.append(abs(sum(u for _, u in both) - expected) / expected)
+        return min(0.9, sum(shares) / len(shares)) if len(shares) >= MIN_DAYS else None
+
     def table(self, real: dict[str, dict[int, list[float]]], last: int = 7) -> dict:
         """Energy per day for the page, and the average miss of both solar forecasts."""
         rows, misses = [], []

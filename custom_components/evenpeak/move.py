@@ -65,11 +65,15 @@ async def async_move(hass: HomeAssistant, entry: ConfigEntry) -> None:
     hass.config_entries.async_update_entry(entry, title="Evenpeak", data=dict(old.data), options=dict(old.options))
     await hass.config_entries.async_set_disabled_by(old.entry_id, ConfigEntryDisabler.USER)
     _LOGGER.info("Moved from %s: %s", OLD, renamed)
-    names = "\n".join(f"- `{a}` is now `{b}`" for a, b in renamed) or "- none"
+    kept = [e.entity_id for e in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id) if f".{OLD}_" in e.entity_id]
+    names = ("Sensors with a new name. Change them in your own automations and dashboards, if you use them there:\n"
+             + "\n".join(f"- `{a}` is now `{b}`" for a, b in renamed)) if renamed else "No sensor got a new name, so your automations and dashboards can stay as they are."
+    if kept:  # another entity has the new name already
+        names += "\n\nThese keep their old name, because the new one was taken: " + ", ".join(f"`{x}`" for x in sorted(kept))
     persistent_notification.async_create(
         hass, "Settings, logs, learned data and the history of the sensors are here. The logs are now in "
-        f"`/config/{DOMAIN}`. Reload this page once (Ctrl+F5).\n\nSensors with a new name. Change them in your own automations and "
-        f"dashboards, if you use them there:\n{names}\n\nThe old version is turned off, and its files in `/config/{OLD}` stay as "
+        f"`/config/{DOMAIN}`. Reload this page once (Ctrl+F5).\n\n"
+        f"{names}\n\nThe old version is turned off, and its files in `/config/{OLD}` stay as "
         "they were. Delete them only after some days without problems.", "Evenpeak has moved", DOMAIN + "_moved",
     )
 

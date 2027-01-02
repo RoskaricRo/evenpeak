@@ -18,7 +18,7 @@ The inverter used here is normally controlled by Deye Copilot, which needs the c
 - plans with **grid peak shaving**: the inverter itself holds the grid under a limit, second by second, and the plan chooses the limit,
 - counts the price of energy, the network charge and the power charge together,
 - keeps a reserve in winter, and fills the battery before severe weather,
-- never sells battery energy; it only counts solar that is left over.
+- uses the battery for the house first. In summer it can also plan to sell what the night does not need; this is off at first, and only planned, not written.
 
 ## Working modes
 
@@ -82,11 +82,21 @@ One entry in the left menu, with a tab for each page. Each browser opens the tab
 |---|---|
 | **Battery plan** | the plan with reasons, a place to change it by hand (extra power, or a battery charge), the comparison, forecast beside real, and every setting that was changed in the inverter |
 | **Energy view** | the 3D picture with live power and weather, and graphs |
+| **Compare** | what other suppliers would cost, with graphs, and the plan for the coming day with the prices of each one |
 | **Pranje** (Slovenian for washing) | a traffic light: is now a good time for the washing machine or the dryer? This page is in Slovenian only |
 
 ![Battery plan with example data](docs/images/battery-plan.png)
 
 ![Washing page with example data](docs/images/washing.png)
+
+### Compare suppliers
+
+On the page Prices you add other suppliers, with fixed prices or with the market price of a sensor. The page Compare then shows two things for each of them:
+
+- **The coming day**: a whole plan with its prices, made new each hour, and what the next 24 hours cost.
+- **Your real days so far**: each finished day is calculated again with your real house use and sun, beginning with the last 28 days.
+
+What you don't know yet, a monthly fee or an export price, can stay empty; the page then says that the comparison is not complete. The battery never follows these prices.
 
 ## Documentation
 

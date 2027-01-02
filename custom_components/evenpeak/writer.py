@@ -12,7 +12,7 @@ from homeassistant.components import persistent_notification
 from homeassistant.core import HomeAssistant
 
 from .const import DOMAIN
-from .core.control import CHARGE, KEEP, NAMES, Watch, resting, steps, wanted
+from .core.control import CHARGE, KEEP, NAMES, STEPS, Watch, resting, steps, wanted
 from .core.settings import Settings
 
 _LOGGER = logging.getLogger(__name__)
@@ -107,6 +107,12 @@ class Writer:
             if self.waiting:
                 return
             have, _ = self.have()
+            allowed = STEPS[self.watch.step - 1][1]
+            if self.mode == "control" and "charging" not in allowed and have["charging"] != KEEP:
+                self.waiting = (
+                    "In the first steps Evenpeak does not change charging from the grid, so it must be Disabled in all six programs. "
+                    "Set it to Disabled in Solarman")
+                return
             if self.mode == "rehearse":
                 have = self.pretend or {**have, "current": have["current"]}
                 todo = steps(have, wanted(plan, soc, _whole(have), self.settings))
@@ -115,7 +121,7 @@ class Writer:
                 return
             if self._check(now):
                 return
-            todo = steps(have, wanted(plan, soc, _whole(have), self.settings))
+            todo = [x for x in steps(have, wanted(plan, soc, _whole(have), self.settings)) if x[0] in allowed]
             if todo and self.before and (why := await self.before()):
                 self.waiting = why
                 return
@@ -224,6 +230,13 @@ class Writer:
             if not self.watch.paused:
                 self.watch.paused = "Stopped by hand, and safe settings were written"
 
+    def can_step(self) -> bool:
+        return self.mode == "control" and not self.watch.paused and not self.waiting and self.watch.step < len(STEPS)
+
+    def next_step(self) -> None:
+        if self.can_step():
+            self.watch.step += 1
+
     def resume(self) -> None:
         self.watch.resume()
         persistent_notification.async_dismiss(self.hass, DOMAIN + "_control")
@@ -249,7 +262,9 @@ class Writer:
             "rehearsing": "Working mode: rehearse. What would be written is logged. Nothing is changed in the inverter.",
             "waiting": f"Working mode: {self.mode}. Nothing is written now. {why}.",
             "paused": f"Working mode: control, but PAUSED. Nothing is written until you press Resume control. {why}.",
-            "in control": "Working mode: control. Evenpeak changes the inverter.",
+            "in control": "Working mode: control. Evenpeak changes the inverter." + (
+                f" Step {self.watch.step} of {len(STEPS)}: {STEPS[self.watch.step - 1][0]}. When Did it obey? shows no problems, press Next step."
+                if self.watch.step < len(STEPS) else ""),
         }[self.state]
 
     async def _note(self, now: datetime, todo: list, reason: str, result: str) -> None:

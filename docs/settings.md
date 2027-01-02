@@ -35,6 +35,11 @@ If you then save on the settings page, your file is kept as `settings-with-mista
   - When a list with years has ended and nothing follows it, the last list for that season is used, and the pages say so.
   - The times go from 00:00 to 24:00 without gaps, in full quarter hours. `import` is what you pay, `export` is what you get.
   - Easier: Configure > Prices > "Open the price table", the button "Change prices" on Energy view, or "Visit" on the Evenpeak device page. That page has a table, and only administrators can use it.
+- **compare**: other suppliers for the page Compare. `prices` below each one has the same form as your own. Every supplier gets its own simulated battery. For past days the plan knows the day beforehand, so these sums are a little too good, but equally for everybody.
+  - `monthly_fee` and `export` can be `null` when you don't know them. They count as 0, and the page says so.
+  - For a supplier that follows the market write `market` in place of `prices`, like `market: {sensor: sensor.example_price, step_minutes: 15, import_extra: 0.01, export_extra: -0.01, vat_percent: 22}`. The extras are in EUR per kWh without VAT and are added to the price of the sensor.
+  - The sensor needs a list of coming prices in an attribute: each with its own start time, or lists named `today` and `tomorrow`, or one list of numbers that begins at the last update. `step_minutes` (15 or 60) is only for lists of numbers. Prices per MWh are recognised.
+- **selling**: see [Selling in summer](how-it-plans.md#selling-in-summer).
 - **solar, panels**: 180 is south, 90 east, 270 west. Predbat counts the other way: use 360 minus Predbat's number, and for a minus number leave out the minus.
 - **connection, proxy_status**: only for the proxy [Evengate](https://github.com/RoskaricRo/evengate) with `PROXY_STATUS_PORT`. Enter its address and that port, for example `192.0.2.20:1504`. Evenpeak then shows its numbers of Modbus errors on Energy view. Without it, Evenpeak counts only gaps in the readings and its own failed writes.
 - **notifications, after_update**: `true` gives a notification after each update of Evenpeak, because a browser page that is still open keeps the old texts until you load it again. Notifications about problems always come.

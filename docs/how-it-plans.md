@@ -15,6 +15,19 @@ Every 15 minutes a new plan is made for the next 36 hours. When the house sudden
 
 Small gains do not change the action, so the plan does not jump.
 
+## Selling in summer
+
+Two switches in Configure > Selling in summer, both off at first. They work from March to October only, in `observe` and `rehearse`. With `mode: control` they are not used yet, because Evenpeak does not write the inverter settings that sell.
+
+The plan for the house is always made first. Then it is made once more with these choices, under the same grid limits:
+
+- **Evening:** sell from the battery at the best price what the night does not need. The night is the expected house use until the sun gives more than the house takes. On top of that stays `keep_for_night` (5 % of the battery at first; the expected house use already has `extra_house_use` on top), and the lowest level. When little sun is expected the next day, the night is longer, and less or nothing is sold.
+- **Sun first:** while the export price is good, the morning sun is sold and the battery waits. Only when 70 % of the sun expected later that day is enough to fill the battery.
+
+The grid never charges the battery to sell: it may charge only in the quarter hours, and with at most the current, of the plan without selling. Before a severe weather warning nothing is sold.
+
+Selling uses the battery more. Compare the gain with what wear costs you; `wear_cents_per_kwh` counts in the plan.
+
 ## Limits
 
 - Efficiency and own use of the inverter come from 54 hours of one winter log.
@@ -28,6 +41,8 @@ Small gains do not change the action, so the plan does not jump.
 The page **Pranje** is advice only and switches nothing. Green: the price is near the lowest of the day, or the sun gives more than the house needs, and there is room under the grid limit. Yellow: a normal price, or room for one machine only. Red: an expensive hour, or no room. With a plug that measures power, it learns length and energy of each machine from finished runs. The plugs are only read, never switched.
 
 ## The warning on your phone
+
+Newer versions of Home Assistant can put the area of the device in front of the name, for example `sensor.garage_evenpeak_battery_warning`. Look for your names in Developer tools > States.
 
 The sensor `sensor.evenpeak_battery_warning` is `none`, `too low` or `too late to charge`, and its attribute `message` has the whole sentence. An example automation, with the notify action of your own phone:
 

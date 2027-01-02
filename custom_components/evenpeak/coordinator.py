@@ -6,6 +6,7 @@ import csv
 import logging
 import math
 from collections import deque
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -43,6 +44,8 @@ from .core.settings import Settings
 from .core.shortage import sentence, shortage
 from .core.show import Quarters, heat
 from .core.sudden import Sudden
+from .core.market import Market, factor as price_factor, is_price, read as read_market
+from .core.suppliers import KEEP_DAYS, OWN, Suppliers, coming, missing as not_entered, replay
 from .core.control import Watch
 from .core.tariff import battery_floor, export_price, grid_limit, price
 from .settings_file import path_of, read
@@ -55,6 +58,8 @@ LONGEST_GAP = 300  # seconds; longer gaps are left out for both sides
 KEEP_DAYS = 60
 PAUSE = timedelta(minutes=5)  # between two plans inside a quarter hour, so that a stove does not cause one each minute
 PLAN_SLOTS = 144  # 36 hours
+COMPARE_EVERY = timedelta(minutes=1)
+COMING_EVERY = timedelta(hours=1)
 ONCE = timedelta(hours=1)  # between two reports that are saved by themselves for the same reason
 SETTING_KINDS = ("number", "select", "switch", "time")
 
@@ -66,6 +71,8 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
         self.config = config  # the settings file, already checked
         self.mistake, self._text = mistake, text  # what is wrong with the file, and the text that was read
         self.settings = Settings.from_dict(self.config)
+        if self.config["mode"] == "control":  # the writer does not know the settings that sell, so the plan must not count on them
+            self.settings = replace(self.settings, sell_evening=False, sell_sun_first=False)
         self.store: Store = Store(hass, 1, DOMAIN)
         self.folder = Path(hass.config.path(DOMAIN))
         self.writer = Writer(hass, config, self.settings, self._append, lambda: self.health.add(dt_util.now(), "write_errors"), self._save_before_control)
@@ -106,6 +113,15 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
         self.machines = {name: Machine(self.config[key]) for name, key in MACHINES.items() if self.config[key]}
         self._laundry: tuple | None = None  # the quarter hour, and its advice
         self.sudden = Sudden()
+        self.suppliers = Suppliers()
+        self._supplier_store = Store(hass, 1, DOMAIN + "_suppliers")
+        self._market_store = Store(hass, 1, DOMAIN + "_market")
+        self._basis: dict | None = None  # what the last plan was made from, for the plans with other prices
+        self._coming_basis: dict | None = None
+        self._coming: dict[str, dict] = {}  # supplier -> the plan for the coming hours with its prices
+        self._sums: dict | None = None  # the comparison as the page shows it, until something changes
+        self._turn = False
+        self._calculating = False
         self._waiting: str = ""  # a sudden change that has no new plan yet
         self._quick: datetime | None = None  # the last plan inside a quarter hour
         self.short: dict | None = None  # the battery will be too low for the expensive hours
@@ -161,6 +177,7 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
         self.forecast.set_panels(self._panels())
         if not self.history.days:
             await self._learn_from_recorder()
+        self.suppliers = Suppliers(await self._supplier_store.async_load() or {}, Market(await self._market_store.async_load()))
         await self._learn_runs()
         await self._minute(dt_util.utcnow())
         # In the background, so that a missing internet connection never delays the start
@@ -170,6 +187,9 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
             self.hass.bus.async_listen(EVENT_HOMEASSISTANT_FINAL_WRITE, self._save)  # nothing is lost at a restart
         )
         self._stop.append(async_track_time_interval(self.hass, self._fetch, timedelta(minutes=30)))
+        if self.config["suppliers"]:
+            self.config_entry.async_create_background_task(self.hass, self._past_market(), "evenpeak_market")
+            self._stop.append(async_track_time_interval(self.hass, self._compare_suppliers, COMPARE_EVERY))
         self._stop.append(async_track_time_interval(self.hass, self._learn_runs, timedelta(minutes=30)))
         self.config_entry.async_create_background_task(self.hass, self._write_past(), "evenpeak_past")
         self._stop.append(async_track_time_interval(self.hass, self._write_past, timedelta(hours=24)))
@@ -830,6 +850,7 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
             x.load_w = watts
         past = [*self.history.past([x.start for x in slots]), [w - x.pv_w for w, x in zip(careful, slots)]]
         before = self.plan[0].action if self.plan else ""
+        self._basis = {"made": now.isoformat(timespec="minutes"), "soc": self.sim_soc, "slots": slots, "reached": reached, "past": past, "before": before}
         self.plan = await self.hass.async_add_executor_job(
             make_plan, self.sim_soc, slots, s, reached, past, before
         )
@@ -934,6 +955,11 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
         await self.async_replan()
         self.async_set_updated_data(None)
 
+    async def async_next_step(self) -> None:
+        self.writer.next_step()
+        await self.async_replan()
+        self.async_set_updated_data(None)
+
     async def async_hand_back(self) -> None:
         await self.writer.hand_back(dt_util.now())
         await self.store.async_save(self._to_save())
@@ -990,6 +1016,106 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
         return " ".join(x for x in (self.mistake, self.problem, self.warning, old) if x)
 
     # For the page and the sensors --------------------------------------------------------
+
+    def _compared_suppliers(self) -> list[dict]:
+        own = {"name": OWN, "monthly_fee": self.config["own_fee"], "prices": self.config["prices"]}
+        return [own, *self.config["suppliers"]]
+
+    async def _compare_suppliers(self, _now=None) -> None:
+        """One plan at a time, because each needs some seconds of the processor: the coming hours, or else a finished day."""
+        if self._calculating:
+            return
+        self._calculating = True
+        try:
+            await self._read_market()
+            wanted, now = self._compared_suppliers(), dt_util.now()
+            if job := self._next_coming(wanted, now):
+                one, lists, basis = job
+                self._coming[one["name"]] = await self.hass.async_add_executor_job(coming, one, lists, basis, self.settings)
+                return
+            self._turn = not self._turn  # the finished days have time, so only every second minute
+            if self._turn and (job := self.suppliers.next_job(wanted, self.history.days, now.date())):
+                self.suppliers.remember(job[0]["name"], job[2], await self.hass.async_add_executor_job(replay, *job, self.settings))
+                self._sums = None
+                await self._supplier_store.async_save(self.suppliers.days)
+        finally:
+            self._calculating = False
+
+    def _next_coming(self, wanted: list[dict], now: datetime) -> tuple | None:
+        """All suppliers get their plan from the same moment, once an hour."""
+        if self._basis is None:
+            return None
+        if not self._coming_basis or now - self._coming_basis["slots"][0].start >= COMING_EVERY:
+            self._coming_basis = self._basis
+        basis = self._coming_basis
+        days = sorted({x.start.date() for x in basis["slots"]})
+        for one in wanted:
+            if self._coming.get(one["name"], {}).get("made") != basis["made"] and (lists := self.suppliers.lists(one, days)):
+                return one, lists, basis
+        return None
+
+    def _markets(self) -> dict[str, int]:
+        return {x["market"]["sensor"]: x["market"]["step_minutes"] for x in self.config["suppliers"] if x.get("market")}
+
+    async def _read_market(self) -> None:
+        new = False
+        for sensor, step in self._markets().items():
+            if state := self.hass.states.get(sensor):
+                found = read_market(state.attributes, dt_util.as_local(state.last_updated), step)
+                new |= self.suppliers.market.remember(sensor, {dt_util.as_local(t): p for t, p in found.items()}, KEEP_DAYS)
+        if new:
+            await self._market_store.async_save(self.suppliers.market.days)
+
+    async def _past_market(self) -> None:
+        """The price of the last 28 days, when Home Assistant has kept an hourly average of the sensor."""
+        try:
+            from homeassistant.components.recorder import get_instance
+            from homeassistant.components.recorder.statistics import statistics_during_period
+
+            end = dt_util.utcnow()
+            for sensor in self._markets():
+                state = self.hass.states.get(sensor)
+                if state is None or self.suppliers.market.complete(sensor, dt_util.now().date() - timedelta(days=2)):
+                    continue
+                found = await get_instance(self.hass).async_add_executor_job(
+                    statistics_during_period, self.hass, end - timedelta(days=28), end, {sensor}, "hour", None, {"mean"},
+                )
+                hours = {dt_util.as_local(dt_util.utc_from_timestamp(r["start"])): r["mean"] for r in found.get(sensor, []) if r.get("mean") is not None}
+                if hours:
+                    times = price_factor(str(state.attributes.get("unit_of_measurement") or ""), list(hours.values()))
+                    quarters = {t + k * SLOT: round(p * times, 4) for t, p in hours.items() for k in range(4)}
+                    self.suppliers.market.remember(sensor, quarters, KEEP_DAYS, replace=False)
+                    await self._market_store.async_save(self.suppliers.market.days)
+        except Exception as err:  # noqa: BLE001 - only for the comparison
+            _LOGGER.info("No earlier market prices available: %s", err)
+
+    def market_sensors(self) -> list[dict]:
+        """For the page Prices: the sensors that have a list of prices, with the price of now as it is understood."""
+        out, now = [], dt_util.as_utc(slot_start(dt_util.now()))
+        for state in self.hass.states.async_all("sensor"):
+            if is_price(state.attributes):
+                found = read_market(state.attributes, dt_util.as_local(state.last_updated))
+                price = next((p for t, p in found.items() if dt_util.as_utc(t) == now), None)
+                if found:
+                    out.append({"id": state.entity_id, "name": state.name, "now": None if price is None else round(price / 100, 5)})
+        return sorted(out, key=lambda x: x["name"])
+
+    async def compared(self) -> dict:
+        """Everything for the page Compare."""
+        wanted, today = self._compared_suppliers(), dt_util.now().date()
+        if self._sums is None:
+            self._sums = await self.hass.async_add_executor_job(
+                lambda: {"months": self.suppliers.months(wanted, self.settings), "course": self.suppliers.course(wanted, self.settings)})
+        rows = []
+        for one in wanted:
+            market = one.get("market")
+            rows.append({
+                "name": one["name"], "fee": one["monthly_fee"], "market": bool(market), "missing": not_entered(one),
+                "no_prices": self.suppliers.lists(one, [today, today + timedelta(days=1)]) is None,
+                "known_until": self.suppliers.market.until(market["sensor"]) if market else None,
+                "coming": self._coming.get(one["name"]),
+            })
+        return {**self._sums, "suppliers": rows, "busy": self.suppliers.next_job(wanted, self.history.days, today) is not None, "now": dt_util.now().isoformat()}
 
     def power_data(self) -> dict | None:
         """The network power charge of this month, on both sides."""
@@ -1075,6 +1201,7 @@ class PlannerCoordinator(DataUpdateCoordinator[None]):
             "problem": self._notes(), "storm": self.storm, "sun": sun, "weather": self._weather(),
             "alerts": online.shown(self.alerts, now),
             "limit": grid_limit(now, self.settings), "days": days, "miss": self.forecast.usual_miss(self.history.days),
+            "house_miss": self.forecast.usual_house_miss(self.history.days),
             "health": {**self.health.report(now, bool(self.config["proxy_status"])), "mode": self.config["mode"], "watchdog": self.watchdog_text()},
             "box": self.box_data(now),
             "power": self.power_data(), "blocks": self._block_info(now), "heat": heat(self.history.days, now),

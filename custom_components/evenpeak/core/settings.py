@@ -42,6 +42,12 @@ class Settings:
     load_safety_percent: float = 15.0  # plan for a little more use than the average
     default_load_w: float = 1000.0  # only until there is history
 
+    # Selling in March to October. Off: the battery always takes the sun first, and never sells
+    sell_evening: bool = False  # sell from the battery what the night does not need
+    sell_sun_first: bool = False  # sell the sun while the price is good, and fill the battery later
+    keep_for_night_percent: float = 5.0  # of the battery, kept on top of what the night is expected to need
+    sun_trust_percent: float = 70.0  # how much of the expected sun must be enough to fill the battery later
+
     # Washing machine and dryer, only for the advice page. Careful guesses for one machine and one run
     laundry_hours: float = 2.0
     laundry_power_w: float = 2000.0  # while it heats

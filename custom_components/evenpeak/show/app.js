@@ -1,6 +1,6 @@
 // One page with a tab for each part. Only the open part is loaded and asks for data.
-const TABS = [["plan", "Battery plan", "plan.js", "evenpeak-panel"], ["energy", "Energy view", "show.js", "evenpeak-show"], ["pranje", "Pranje", "laundry.js", "evenpeak-laundry"]];
-const PRICES = ["prices", "Prices", "prices.js", "evenpeak-prices"]; // no tab: opened from Energy view and Configure
+const TABS = [["plan", "Battery plan", "plan.js", "evenpeak-panel"], ["energy", "Energy view", "show.js", "evenpeak-show"], ["compare", "Compare", "compare.js", "evenpeak-compare"], ["pranje", "Pranje", "laundry.js", "evenpeak-laundry"]];
+const PRICES = ["prices", "Prices", "prices.js", "evenpeak-prices"]; // no tab: opened from Energy view, Compare and Configure
 const KEY = "evenpeak-tab";
 const PAGE = `<style>
 :host{display:block;min-height:100vh}
@@ -10,6 +10,7 @@ a{display:flex;align-items:center;padding:3px 16px 0;color:inherit;text-decorati
 a[aria-current]{border-color:currentColor;opacity:1}a:hover{opacity:1}
 a:focus-visible,#menu:focus-visible{outline:3px solid currentColor;outline-offset:-5px}
 @media(max-width:480px){nav{font-size:15px;padding:0}#menu{width:42px}a{padding:3px 10px 0;flex:1;justify-content:center}}
+@media(max-width:420px){nav{font-size:14px}#menu{width:38px}a{padding:3px 4px 0}}
 p{padding:24px;margin:0;font:16px/1.5 system-ui,sans-serif}
 </style><nav aria-label="Evenpeak"><button id="menu" aria-label="Open the menu" hidden>☰</button></nav><div id="page"></div>`;
 

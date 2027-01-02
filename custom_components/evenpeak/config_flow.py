@@ -78,7 +78,7 @@ class Flow(config_entries.ConfigFlow, domain=DOMAIN):
 
 class Options(config_entries.OptionsFlow):
     async def async_step_init(self, user_input=None):
-        return self.async_show_menu(step_id="init", menu_options=list(SECTIONS))
+        return self.async_show_menu(step_id="init", menu_options=[s for s in SECTIONS if s != "compare"])
 
     async def async_step_prices(self, user_input=None):
         if user_input is not None:
@@ -117,6 +117,6 @@ def _step(section: str):
 
 
 for _name in SECTIONS:
-    if _name == "prices":  # has its own page, with a table
+    if _name in ("prices", "compare"):  # has its own page, with a table
         continue
     setattr(Options, f"async_step_{_name}", _step(_name))

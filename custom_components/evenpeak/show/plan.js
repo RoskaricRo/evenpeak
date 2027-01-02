@@ -1,5 +1,5 @@
 // Battery plan page. Used by the Home Assistant panel and by the log report.
-const CSS = `
+export const CSS = `
 :host,.bp{--bg:#f6f6f5;--card:#fff;--ink:#191919;--muted:#666;--line:#e3e3e1;--ours:#257de0;--real:#f47230;--cheap:#d7efe8;--mid:#efefef;--high:#fbdccb;--warn:#fbb315;
  display:block;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif;min-height:100%}
 @media(prefers-color-scheme:dark){:host,.bp{--bg:#111;--card:#191919;--ink:#efefef;--muted:#9c9c9c;--line:#333;--ours:#338ced;--real:#e76624;--cheap:#123b33;--mid:#2b2b2b;--high:#4d2917}}
@@ -21,34 +21,34 @@ svg{display:block;width:100%;height:auto;touch-action:pan-y}svg text{fill:var(--
 @media(max-width:600px){.wrap{padding:8px}section{padding:12px}svg text{font-size:20px}}
 `;
 const NS = "http://www.w3.org/2000/svg";
-const el = (tag, props = {}, ...kids) => {
+export const el = (tag, props = {}, ...kids) => {
   const n = document.createElement(tag);
   for (const [k, v] of Object.entries(props)) k === "class" ? (n.className = v) : n.setAttribute(k, v);
   for (const k of kids.flat()) n.append(k instanceof Node ? k : String(k));
   return n;
 };
-const sv = (tag, props = {}, text) => {
+export const sv = (tag, props = {}, text) => {
   const n = document.createElementNS(NS, tag);
   for (const [k, v] of Object.entries(props)) n.setAttribute(k, v);
   if (text !== undefined) n.textContent = text;
   return n;
 };
 // Times carry the home's own offset. Show them as written, not in the browser's time zone.
-const clock = (iso) => iso.slice(11, 16);
-const dayName = (iso) => new Date(iso.slice(0, 10) + "T12:00:00Z").toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
-const ms = (iso) => Date.parse(iso);
+export const clock = (iso) => iso.slice(11, 16);
+export const dayName = (iso) => new Date(iso.slice(0, 10) + "T12:00:00Z").toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
+export const ms = (iso) => Date.parse(iso);
 let steps = [17.5, 22]; // price colours: thirds between the lowest and the highest price in the plan
 const level = (c) => (c < steps[0] ? "cheap" : c < steps[1] ? "mid" : "high");
-const ACTION = { charge: "Charge from grid", hold: "Hold battery", use: "Normal use" };
+const ACTION = { charge: "Charge from grid", hold: "Hold battery", use: "Normal use", sell: "Sell from the battery", sun: "Sell the sun" };
 
-function chart(opt) {
-  const W = 1000, H = opt.height || 240, L = 52, R = 12, T = 12, B = 26;
-  const small = window.innerWidth < 600; // larger letters there, so fewer of them
+export function chart(opt) {
+  const W = opt.width || 1000, H = opt.height || 240, L = 52, R = 12, T = 12, B = 26;
+  const small = window.innerWidth < 600 && !opt.width; // larger letters there, so fewer of them
   const all = opt.series.flatMap((s) => s.points);
   if (!all.length) return el("p", {}, "No data yet.");
   const x0 = opt.from ?? Math.min(...all.map((p) => p[0])), x1 = opt.to ?? Math.max(...all.map((p) => p[0]));
   const x = (t) => L + ((t - x0) / (x1 - x0 || 1)) * (W - L - R), y = (v) => H - B - (v / opt.max) * (H - T - B);
-  const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": opt.label });
+  const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": opt.label, ...(opt.width ? { class: "own" } : {}) });
   for (const b of opt.bands || []) {
     const a = Math.max(b.from, x0), z = Math.min(b.to, x1);
     if (z > a) svg.append(sv("rect", { x: x(a), y: T, width: x(z) - x(a), height: H - T - B, style: `fill:var(--${b.level})` }));
@@ -101,11 +101,11 @@ function chart(opt) {
   svg.addEventListener("pointerleave", () => (cross.style.display = tip.style.display = "none"));
   return box;
 }
-const legend = (items, prices) => el("div", { class: "legend" },
+export const legend = (items, prices) => el("div", { class: "legend" },
   items.map(([c, t, dash]) => el("span", {}, el("span", { class: "key", style: `border-color:var(--${c})${dash ? ";border-top-style:dashed" : ""}` }), t)),
   prices ? [["cheap", `under ${num(steps[0])} c`], ["mid", "in between"], ["high", `over ${num(steps[1])} c`]].map(([c, t]) => el("span", {}, el("span", { class: "box", style: `background:var(--${c})` }), t)) : []);
-const num = (v, d = 1) => (v == null ? "" : Number(v).toFixed(d));
-const row = (cells, tag = "td") => el("tr", {}, cells.map((c) => el(tag, {}, c)));
+export const num = (v, d = 1) => (v == null ? "" : Number(v).toFixed(d));
+export const row = (cells, tag = "td") => el("tr", {}, cells.map((c) => el(tag, {}, c)));
 
 function comparison(days) {
   const sum = (side) => days.reduce((a, d) => ({
@@ -129,7 +129,7 @@ function comparison(days) {
     el("div", { class: "scroll" }, t));
 }
 
-const MONTH = (m) => new Date(m + "-15T12:00:00Z").toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
+export const MONTH = (m) => new Date(m + "-15T12:00:00Z").toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
 function power(p) {
   const kw = (w) => (w == null ? "none yet" : `${num(w / 1000, 2)} kW`);
   const since = p.since && p.since.slice(0, 7) === p.month ? `Counted since ${dayName(p.since)} ${clock(p.since)}, so an earlier peak this month is missing. ` : "";
@@ -189,6 +189,31 @@ function forecast(f, now) {
   ].flat();
 }
 
+// The graph and the table of one plan. The page Compare shows the plans for other suppliers in the same way.
+export function planParts(plan, size = {}) {
+  const lo = Math.min(...plan.map((s) => s.price)), hi = Math.max(...plan.map((s) => s.price));
+  const same = hi - lo < 1; // one price all day, so no colours for cheap and dear
+  steps = same ? [-Infinity, Infinity] : [lo + (hi - lo) / 3, lo + (hi - lo) * 2 / 3];
+  const times = plan.map((s) => [ms(s.start), s.start]), bands = plan.map((s) => ({ from: ms(s.start), to: ms(s.start) + 9e5, level: level(s.price) }));
+  const [t0, t1] = [times[0][0], times.at(-1)[0]];
+  const graph = (el("section", {}, el("h2", {}, "Planned battery level, next 36 hours"), legend([["ours", "Battery level"]], !same),
+    chart({ ...size, label: "Planned battery level", from: t0, to: t1, max: 100, ticks: [0, 25, 50, 75, 100], format: (v) => `${num(v, 0)} %`, times, bands,
+      series: [{ name: "battery", color: "ours", points: plan.map((s) => [ms(s.start) + 9e5, s.soc]) }] })));
+  const body = [];
+  for (let i = 0; i < plan.length;) { // join equal neighbours, at most one hour, so the table stays short
+    let j = i + 1;
+    while (j < plan.length && plan[j].action === plan[i].action && plan[j].price === plan[i].price && plan[j].reason === plan[i].reason && plan[j].extra_w === plan[i].extra_w && plan[j].block === plan[i].block && plan[j].grid_limit_w === plan[i].grid_limit_w && plan[j].start.slice(0, 13) === plan[i].start.slice(0, 13)) j++;
+    const g = plan.slice(i, j), avg = (k) => g.reduce((a, s) => a + s[k], 0) / g.length;
+    const tr = el("tr", { class: level(g[0].price) }, el("td", {}, `${i === 0 || clock(g[0].start) === "00:00" ? dayName(g[0].start) + " " : ""}${clock(g[0].start)}`), el("td", { class: "p" }, num(g[0].price)), el("td", {}, g[0].block ?? ""), el("td", {}, num(g[0].grid_limit_w, 0)),
+      el("td", { class: "l" }, ACTION[g[0].action] + (g[0].grid_charge ? `, ${Math.max(...g.map((s) => s.grid_charge_current))} A to ${num(g[0].target_soc, 0)} %` : g[0].sell_w ? `, ${num(Math.max(...g.map((s) => s.sell_w)) / 1000, 1)} kW` : "")),
+      el("td", {}, num(avg("load_w"), 0) + (g[0].extra_w ? ` (${num(g[0].extra_w, 0)} added)` : "")), el("td", {}, num(avg("pv_w"), 0)), el("td", {}, num(avg("grid_w"), 0)), el("td", {}, num(g.at(-1).soc, 0)), el("td", { class: "l" }, g[0].reason));
+    body.push(tr); i = j;
+  }
+  const table = (el("section", {}, el("h2", {}, "Plan"), el("p", {}, "House use and solar are forecasts. Prices include energy, network energy and VAT. The limit can be lower than your setting, to keep the network power charge down."), el("div", { class: "scroll" },
+    el("table", {}, el("tr", {}, el("th", {}, "Time"), el("th", {}, "Price c"), el("th", {}, "Block"), el("th", {}, "Limit W"), el("th", { class: "l" }, "What"), el("th", {}, "House W"), el("th", {}, "Solar W"), el("th", {}, "Grid W"), el("th", {}, "Battery %"), el("th", { class: "l" }, "Why")), body))));
+  return [graph, table];
+}
+
 export function render(root, data, own) {
   const wrap = el("div", { class: "wrap" });
   wrap.append(el("h1", {}, data.title || "Battery plan"), el("p", {}, data.subtitle || "Test stage. This page only reads and plans. Copilot controls the battery."));
@@ -200,8 +225,6 @@ export function render(root, data, own) {
 
   const plan = data.plan || [];
   if (plan.length) {
-    const lo = Math.min(...plan.map((s) => s.price)), hi = Math.max(...plan.map((s) => s.price));
-    steps = [lo + (hi - lo) / 3, lo + (hi - lo) * 2 / 3];
     const p = plan[0], c = data.copilot || {}, any = Object.values(c).some((v) => v != null);
     const cp = (v, u) => (v == null ? "not chosen" : `${num(v, 0)} ${u}`);
     wrap.append(el("section", {}, el("h2", {}, `Now: ${ACTION[p.action]}`), el("p", {}, p.reason),
@@ -210,24 +233,9 @@ export function render(root, data, own) {
         row(["Battery target", cp(c.copilot_soc, "%"), `${num(p.target_soc, 0)} %`]),
         row(["Grid charging", c.copilot_charge ?? "not chosen", p.grid_charge ? "On" : "Off"]),
         row(["Charging current", cp(c.copilot_current, "A"), p.grid_charge ? `${p.grid_charge_current} A` : "not used"]),
+        ...(p.sell_w ? [row(["Sell from the battery", "", `${p.sell_w} W, down to ${num(p.target_soc, 0)} %`])] : []),
         row(["Battery now", `${num(data.now?.soc, 0)} %`, `${num(data.sim_soc, 0)} % (simulated)`])))));
-    const times = plan.map((s) => [ms(s.start), s.start]), bands = plan.map((s) => ({ from: ms(s.start), to: ms(s.start) + 9e5, level: level(s.price) }));
-    const [t0, t1] = [times[0][0], times.at(-1)[0]];
-    wrap.append(el("section", {}, el("h2", {}, "Planned battery level, next 36 hours"), legend([["ours", "Battery level"]], true),
-      chart({ label: "Planned battery level", from: t0, to: t1, max: 100, ticks: [0, 25, 50, 75, 100], format: (v) => `${num(v, 0)} %`, times, bands,
-        series: [{ name: "battery", color: "ours", points: plan.map((s) => [ms(s.start) + 9e5, s.soc]) }] })));
-    const body = [];
-    for (let i = 0; i < plan.length;) { // join equal neighbours, at most one hour, so the table stays short
-      let j = i + 1;
-      while (j < plan.length && plan[j].action === plan[i].action && plan[j].price === plan[i].price && plan[j].reason === plan[i].reason && plan[j].extra_w === plan[i].extra_w && plan[j].block === plan[i].block && plan[j].grid_limit_w === plan[i].grid_limit_w && plan[j].start.slice(0, 13) === plan[i].start.slice(0, 13)) j++;
-      const g = plan.slice(i, j), avg = (k) => g.reduce((a, s) => a + s[k], 0) / g.length;
-      const tr = el("tr", { class: level(g[0].price) }, el("td", {}, `${i === 0 || clock(g[0].start) === "00:00" ? dayName(g[0].start) + " " : ""}${clock(g[0].start)}`), el("td", { class: "p" }, num(g[0].price)), el("td", {}, g[0].block ?? ""), el("td", {}, num(g[0].grid_limit_w, 0)),
-        el("td", { class: "l" }, ACTION[g[0].action] + (g[0].grid_charge ? `, ${Math.max(...g.map((s) => s.grid_charge_current))} A to ${num(g[0].target_soc, 0)} %` : "")),
-        el("td", {}, num(avg("load_w"), 0) + (g[0].extra_w ? ` (${num(g[0].extra_w, 0)} added)` : "")), el("td", {}, num(avg("pv_w"), 0)), el("td", {}, num(avg("grid_w"), 0)), el("td", {}, num(g.at(-1).soc, 0)), el("td", { class: "l" }, g[0].reason));
-      body.push(tr); i = j;
-    }
-    wrap.append(el("section", {}, el("h2", {}, "Plan"), el("p", {}, "House use and solar are forecasts. Prices include energy, network energy and VAT. The limit can be lower than your setting, to keep the network power charge down."), el("div", { class: "scroll" },
-      el("table", {}, el("tr", {}, el("th", {}, "Time"), el("th", {}, "Price c"), el("th", {}, "Block"), el("th", {}, "Limit W"), el("th", { class: "l" }, "What"), el("th", {}, "House W"), el("th", {}, "Solar W"), el("th", {}, "Grid W"), el("th", {}, "Battery %"), el("th", { class: "l" }, "Why")), body))));
+    wrap.append(...planParts(plan));
   }
   if (data.forecast) wrap.append(...forecast(data.forecast, data.now?.time ? ms(data.now.time) : 0));
   if (data.days?.length) wrap.append(comparison(data.days));

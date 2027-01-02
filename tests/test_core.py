@@ -556,6 +556,11 @@ def test_usual_miss_needs_three_full_days():
     assert f.usual_miss(real) is None
     f, real = make_days(lambda d, slot, w: w * 0.8, days=6)
     assert f.usual_miss(real) == pytest.approx(0.2)
+    day = {k: [None, None, 1000] for k in range(96)}  # the house used a tenth more than expected
+    f.days = {f"2027-01-{d:02d}": day for d in range(1, 6)}
+    used = {d: {k: [1100, 0, 1] for k in range(96)} for d in f.days}
+    assert f.usual_house_miss(used) == pytest.approx(0.1)
+    assert f.usual_house_miss({d: v for d, v in used.items() if d < "2027-01-03"}) is None
 
 
 def _evening(charge=(), extra=()):
@@ -758,3 +763,62 @@ def test_the_log_of_warnings_says_what_changed():
     assert what([a], [w("17T18", "18T08"), a]) == [("new", "Wind")]  # one for another day
     assert sorted(what([a], [w("15T18", "16T08", "Snow")])) == [("new", "Snow"), ("removed early", "Wind")]
     assert what([{k: v for k, v in a.items() if k != "severity"}], [a]) == []  # saved by an older version
+
+
+def sunny(start, count=144, cloud=1.0, load=500):
+    """Made-up sun from 6 to 20, 7 kW at most."""
+    def sun(t):
+        h = t.hour + t.minute / 60
+        return max(0.0, 7000 * cloud * (1 - ((h - 13) / 7) ** 2))
+    return [Slot(t, load, sun(t)) for t in (start + i * SLOT for i in range(count))]
+
+
+SELL = replace(S, sell_evening=True, sell_sun_first=True)
+
+
+def test_selling_in_the_evening_leaves_enough_for_the_night():
+    day = sunny(datetime(2027, 6, 16, 17))
+    plan = make_plan(100, day, SELL)
+    sold = [p for p in plan if p.action == "sell"]
+    assert sold and all(18 <= datetime.fromisoformat(p.start).hour < 21 for p in sold)  # the best price
+    assert all(p.grid_w >= -S.max_export_w - 1 for p in sold)
+    night = [p for p in plan if p.start < "2027-06-17T07"]
+    # 500 W until morning is about 6 kWh; what was sold did not cause buying, and the extra part is still there
+    assert max(p.grid_w for p in night) <= 0 and min(p.soc for p in night) >= S.min_soc + 4
+    assert not any(p.action in ("sell", "sun") for p in make_plan(100, day, S))  # off is off
+
+
+def test_nothing_is_sold_from_the_battery_when_it_must_not_be():
+    for start in (datetime(2027, 1, 16, 17), datetime(2027, 11, 1, 17)):  # winter, also on a sunny day
+        assert make_plan(100, sunny(start), SELL) == make_plan(100, sunny(start), S)
+    dark = sunny(datetime(2027, 6, 16, 17), cloud=0.05)  # no sun tomorrow: the battery is needed for the house
+    assert not any(p.action == "sell" for p in make_plan(100, dark, SELL))
+    storm = sunny(datetime(2027, 6, 16, 17))
+    for x in storm[40:60]:
+        x.alert = True
+    assert not any(p.action in ("sell", "sun") for p in make_plan(100, storm, SELL)[:60])
+
+
+def test_the_grid_never_charges_more_because_of_selling():
+    for cloud in (0.2, 0.4, 0.7, 1.0):
+        day = sunny(datetime(2027, 6, 16, 0), cloud=cloud)
+        with_, without = make_plan(40, day, SELL), make_plan(40, day, S)
+        for a, b in zip(with_, without):
+            assert not a.grid_charge or b.grid_charge and a.grid_charge_current <= b.grid_charge_current
+
+
+def test_the_morning_sun_is_sold_only_when_there_is_enough_sun_later():
+    plan = make_plan(40, sunny(datetime(2027, 6, 16, 5)), SELL)
+    early = [p for p in plan if p.action == "sun"]
+    assert early and all(datetime.fromisoformat(p.start).hour < 9 for p in early)  # then the sun is worth almost nothing
+    assert max(p.soc for p in plan[:60]) > 95  # and still full in the afternoon
+    assert not any(p.action == "sun" for p in make_plan(40, sunny(datetime(2027, 6, 16, 5), cloud=0.3), SELL)[:60])
+
+
+def test_the_battery_model_sells_down_to_the_level():
+    c = Command(5000, 50, False, 0, 3000)
+    r = step(80, 500, 0, c, 900, S)
+    assert r.grid_w == 0 and r.unused_solar_w == 3000 and r.battery_w == pytest.approx(3540)
+    assert step(50, 500, 0, c, 900, S).unused_solar_w == 0
+    r = step(50, 500, 3000, Command(5000, 21, False, 0, 0, False), 900, S)
+    assert r.soc == 50 - 0 and r.battery_w == 0 and r.unused_solar_w == pytest.approx(2460)

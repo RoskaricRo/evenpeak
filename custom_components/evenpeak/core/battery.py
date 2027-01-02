@@ -18,6 +18,8 @@ class Command:
     target_soc: float
     grid_charge: bool
     grid_charge_current: float
+    sell_w: float = 0.0  # from the battery to the grid, down to target_soc
+    store_solar: bool = True  # False: solar that the house does not need is sold, and the battery waits
 
 
 @dataclass(frozen=True)
@@ -25,7 +27,7 @@ class Result:
     soc: float
     grid_w: float  # positive = import
     battery_w: float  # positive = discharge, as on the Deye
-    unused_solar_w: float  # surplus that goes to the grid, not part of grid_w
+    unused_solar_w: float  # what goes to the grid, not part of grid_w: solar that is left over, and what the battery sells
 
 
 def step(soc: float, load_w: float, pv_w: float, cmd: Command, seconds: float, s: Settings) -> Result:
@@ -44,7 +46,7 @@ def step(soc: float, load_w: float, pv_w: float, cmd: Command, seconds: float, s
 
     charge = discharge = unused = 0.0
     if net < 0:  # more solar than the house needs
-        charge = min(-net, room_w, max_battery_w)
+        charge = min(-net, room_w, max_battery_w) if cmd.store_solar else 0.0
         unused = -net - charge
         need = 0.0
     else:
@@ -55,6 +57,12 @@ def step(soc: float, load_w: float, pv_w: float, cmd: Command, seconds: float, s
         if need - discharge > limit:
             discharge = min(need, max(discharge, min(need - limit, available(s.min_soc))))
         need -= discharge
+
+    if cmd.sell_w and charge == 0 and need == 0:  # only when the grid gives nothing
+        more = min(cmd.sell_w, s.max_export_w - unused, available(max(cmd.target_soc, s.min_soc)) - discharge)
+        if more > 0:
+            discharge += more
+            unused += more
 
     grid_charge = 0.0
     if cmd.grid_charge and discharge == 0 and soc < cmd.target_soc:

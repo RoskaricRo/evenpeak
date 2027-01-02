@@ -37,6 +37,7 @@
           "limits": "Grid limits",
           "battery": "Battery",
           "prices": "Prices",
+          "selling": "Selling in summer",
           "solar": "Solar panels",
           "weather": "Weather and warnings",
           "washing": "Washing and drying",
@@ -106,6 +107,16 @@
       "prices": {
         "title": "Prices",
         "description": "## [➜ Open the price table](/evenpeak/prices)\n\nThere you can add and change price lists, dates, times, and import and export prices. You don't need the button below."
+      },
+      "selling": {
+        "title": "Selling in summer",
+        "description": "From March to October only. In winter nothing is sold from the battery. For now this is planned and compared with the real system; in the working mode control it is not used.",
+        "data": {
+          "sell_evening": "Sell from the battery in the evening what the night does not need",
+          "sell_sun_first": "Sell the morning sun, and fill the battery later in the day",
+          "keep_for_night_percent": "Kept on top of what the night is expected to need (% of the battery)",
+          "sun_trust_percent": "How much of the expected sun must be enough to fill the battery later (%)"
+        }
       },
       "solar": {
         "title": "Solar panels",

@@ -72,6 +72,20 @@ prices:
       - {from: "18:00", to: "21:00", import: 0.1929, export: 0.1499}
       - {from: "21:00", to: "24:00", import: 0.1299, export: 0.0749}
 
+# Other suppliers, to see what the same days would have cost there. Fees in EUR per month without VAT.
+# A fee or an export price that you do not know yet: null. It counts as 0, and the page says so.
+# Easier: the page Prices in Home Assistant.
+compare:
+  own_monthly_fee: 0  # what your present supplier takes each month
+  suppliers: []
+
+# For March to October. In winter nothing is sold from the battery. Only planned and compared for now: with mode: control it is not used.
+selling:
+  evening: false  # sell from the battery, at the best price, what the night does not need
+  sun_first: false  # sell the morning sun while its price is good, and fill the battery from the sun later
+  keep_for_night: 5  # % of the battery, kept on top of what the night is expected to need
+  trust_in_sun: 70  # %, so much of the expected sun must be enough to fill the battery later
+
 # One line for each roof side. Direction is a compass direction: 90 east, 180 south, 270 west.
 solar:
   panels:  # with panels, your approximate location (about 1 km) is sent to open-meteo.com

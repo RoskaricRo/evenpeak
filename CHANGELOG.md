@@ -1,5 +1,19 @@
 # Changes
 
+## 0.18.0
+
+- **New page Compare**, a tab beside Battery plan, Energy view and Pranje. For each supplier it shows the cost of the next 24 hours, the whole plan with its prices (price, battery level, grid power, table with reasons), and a graph of what your real days so far would have cost more or less than with your supplier. The plan that the battery follows is the same as before.
+- **Market prices**: a supplier can follow the market price of a sensor in Home Assistant, with an amount added when you buy and when you sell. Evenpeak keeps these prices, because a sensor forgets them.
+- A monthly fee or an export price that you don't know yet can stay empty. It counts as 0, and the page says what is missing.
+- The result table moved from Prices to Compare. Suppliers are still entered on Prices.
+
+## 0.17.0
+
+- **The first days of control go in three steps**: first only the grid limit, then also the battery level, then also charging from the grid. The button **Next step** allows the next one. See [control mode](docs/control-mode.md#switch-it-on-step-by-step).
+- **Selling in summer**, off at first: sell in the evening what the night does not need, and sell the morning sun before the battery fills. Only planned and compared for now, never written. In winter the plan stays exactly as it was. See [how it plans](docs/how-it-plans.md#selling-in-summer).
+- **House use: forecast and real** on Energy view, with the totals of the day and the usual miss.
+- **Compare suppliers** on the page Prices: what would your real days have cost with the prices and the monthly fee of another supplier?
+
 ## 0.16.0
 
 - **The technical name is now `evenpeak`**, before `battery_planner`: the folder in `custom_components`, the folder in `/config`, and the names of the sensors. To move from an older version, put the new folder beside the old one, restart, and add the integration Evenpeak. Settings, logs, learned data and the history of the sensors come over. The old files stay, so there is a way back. See the [README](README.md#from-version-015-or-older).

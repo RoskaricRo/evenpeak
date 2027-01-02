@@ -79,7 +79,18 @@ The first file has the settings of the day when you installed this version. If a
 3. Fill in all eight lines of `inverter:` in the settings. They must be the settings themselves, not sensors.
 4. Open "Saved inverter settings" on Energy view, and see that there is a file. Set up the [watchdog](#watchdog).
 5. Stop the other controller, for example Copilot, and check for a day that it changes nothing more.
-6. Set `other_controller_is_off: true` and `mode: control`. Stay there and watch the first changes in the inverter's own display.
+6. Set Program 1 to 6 Charging to Disabled in Solarman, because the first two steps below do not change it.
+7. Set `other_controller_is_off: true` and `mode: control`. Stay there and watch the first changes in the inverter's own display.
+
+Control then begins with little, and only a person allows more, with the button **Next step** on the Evenpeak device:
+
+| Step | Evenpeak writes | Not yet |
+|---|---|---|
+| 1 | the grid limit | the battery level and charging from the grid. The battery runs the house down to the level that is set in the inverter |
+| 2 | also the battery level | charging from the grid, so there is also no filling before severe weather |
+| 3 | all four settings | |
+
+Press it when "Did it obey?" on Energy view showed no problems for some hours. The step is remembered, also after a restart. **Stop control, leave safe settings** and **Put everything back** always write all four settings.
 
 In `control` there is nothing left to compare with, so the simulated comparison stops. The columns that say Copilot then show what is set in the inverter.
 
